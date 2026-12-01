@@ -1,0 +1,99 @@
+# CLO-6001: artifact downloads served by the in-datacenter cache. Random test data only.
+name: artifact cache probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      size_mb:
+        description: Size of the large artifact in MiB
+        default: "300"
+
+jobs:
+  upload:
+    runs-on: tenki-staging-standard-small-2c-4g
+    steps:
+      - name: make test files
+        run: |
+          mkdir big
+          head -c "${{ inputs.size_mb }}M" /dev/urandom > big/big.bin
+          sha256sum big/big.bin | tee big.sha256
+          head -c 1M /dev/urandom > plain.bin
+          sha256sum plain.bin | tee plain.sha256
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: big
+          path: big/
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: plain.bin
+          path: plain.bin
+          archive: false
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: sums
+          path: "*.sha256"
+
+  download:
+    needs: upload
+    runs-on: tenki-staging-standard-small-2c-4g
+    strategy:
+      matrix:
+        n: [1, 2, 3]
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: sums
+      - name: download big
+        id: big
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: big
+          path: big
+      - name: verify
+        run: sha256sum -c big.sha256
+
+  again:
+    needs: download
+    runs-on: tenki-staging-standard-small-2c-4g
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: sums
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: big
+          path: big
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: plain.bin
+      - name: verify
+        run: |
+          ls -l . big
+          sha256sum -c big.sha256 plain.sha256
+
+  overwrite:
+    runs-on: tenki-staging-standard-small-2c-4g
+    steps:
+      - run: echo one > ow.txt
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ow
+          path: ow.txt
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: ow
+          path: first
+      - run: echo two > ow.txt
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ow
+          path: ow.txt
+          overwrite: true
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: ow
+          path: second
+      - name: verify
+        run: |
+          test "$(cat first/ow.txt)" = one
+          test "$(cat second/ow.txt)" = two
