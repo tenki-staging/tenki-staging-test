@@ -1,0 +1,50 @@
+# CLO-6001: time concurrent artifact downloads. Random test data only.
+name: artifact download bench
+
+on:
+  workflow_dispatch:
+    inputs:
+      size_mb:
+        description: Size of the artifact in MiB
+        default: "1300"
+
+jobs:
+  upload:
+    runs-on: tenki-staging-standard-small-2c-4g
+    steps:
+      - name: make test file
+        run: |
+          mkdir data
+          head -c "${{ inputs.size_mb }}M" /dev/urandom > data/blob.bin
+          sha256sum data/blob.bin > blob.sha256
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: blob
+          path: data/
+          compression-level: 0
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: sum
+          path: blob.sha256
+
+  download:
+    needs: upload
+    runs-on: tenki-staging-standard-small-2c-4g
+    strategy:
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: sum
+      - name: start
+        run: echo "BENCH_START=$(date +%s.%N)" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: blob
+          path: data
+      - name: result
+        run: |
+          end=$(date +%s.%N)
+          awk -v s="$BENCH_START" -v e="$end" 'BEGIN { printf "BENCH_SECONDS=%.2f\n", e - s }'
+          sha256sum -c blob.sha256
