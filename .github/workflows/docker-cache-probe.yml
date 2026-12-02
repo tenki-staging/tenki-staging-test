@@ -123,9 +123,11 @@ jobs:
           findmnt -T /var/lib/docker || true
           docker images
       - run: docker pull postgres:16
-      - name: Plant a non-empty vfs directory
+      - name: Plant a broken image store
         if: inputs.use_docker
-        run: sudo mkdir -p /var/lib/docker/vfs/dir/probe && sudo touch /var/lib/docker/vfs/dir/probe/x
+        run: |
+          cat /etc/docker/daemon.json || true
+          echo 'not json' | sudo tee /var/lib/docker/image/overlay2/repositories.json
 
   matrix:
     if: inputs.job == 'matrix'
