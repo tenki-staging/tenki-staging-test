@@ -111,7 +111,7 @@ jobs:
         run: for i in python:3.12 node:22; do docker pull "$i"; done
       - name: Pull set b
         if: inputs.lru_set == 'b'
-        run: for i in rust:1.82 golang:1.23 openjdk:21; do docker pull "$i"; done
+        run: for i in rust:1.82 golang:1.23 eclipse-temurin:21; do docker pull "$i"; done
       - run: df -h /var/lib/docker; docker system df
 
   poison:
