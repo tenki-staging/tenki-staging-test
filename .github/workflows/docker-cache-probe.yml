@@ -105,6 +105,9 @@ jobs:
         run: |
           findmnt -T /var/lib/docker || true
           df -h /var/lib/docker
+          df -B1 --output=used,size /var/lib/docker
+          docker image inspect --format '{{.Id}} {{.Size}} {{.RepoTags}}' $(docker image ls -q) || true
+          echo "last-used: $(sudo cat /var/lib/docker/image-last-used.json 2>&1)"
           docker images
       - name: Pull set a
         if: inputs.lru_set == 'a'
