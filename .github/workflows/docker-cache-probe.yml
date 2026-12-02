@@ -7,7 +7,7 @@ on:
       job:
         description: Job to run
         type: choice
-        options: [svc, step, plain, leftovers, lru, poison, matrix]
+        options: [svc, step, plain, leftovers, lru, poison, matrix, reserved]
         default: svc
       extra_image:
         description: "svc: one more image to pull (e.g. alpine:3.20), empty for none"
@@ -108,10 +108,10 @@ jobs:
           docker images
       - name: Pull set a
         if: inputs.lru_set == 'a'
-        run: for i in python:3.12 node:22 golang:1.23; do docker pull "$i"; done
+        run: for i in python:3.12 node:22; do docker pull "$i"; done
       - name: Pull set b
         if: inputs.lru_set == 'b'
-        run: for i in rust:1.82 openjdk:21; do docker pull "$i"; done
+        run: for i in rust:1.82 golang:1.23 openjdk:21; do docker pull "$i"; done
       - run: df -h /var/lib/docker; docker system df
 
   poison:
@@ -144,3 +144,24 @@ jobs:
           findmnt -T /var/lib/docker || true
           findmnt -T /var/lib/docker/volumes || true
           docker images
+
+  reserved:
+    if: inputs.job == 'reserved'
+    runs-on: tenki-staging-standard-small-2c-4g
+    steps:
+      - name: Ask for a docker key
+        id: key
+        uses: LuxorLabs/stickydisk@v1
+        with:
+          key: docker:x
+          path: /home/runner/reserved-key
+      - name: Ask for /var/lib/docker
+        id: path
+        uses: LuxorLabs/stickydisk@v1
+        with:
+          key: reserved-path
+          path: /var/lib/docker
+      - name: Where Docker lives
+        run: |
+          findmnt -T /var/lib/docker || true
+          findmnt -T /home/runner/reserved-key || true
