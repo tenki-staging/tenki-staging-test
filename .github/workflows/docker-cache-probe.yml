@@ -48,6 +48,26 @@ jobs:
         if: inputs.extra_image != ''
         run: docker pull "${{ inputs.extra_image }}"
 
+  svc2:
+    if: github.event_name == 'pull_request'
+    runs-on: tenki-staging-standard-small-2c-4g
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: probe
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 2s --health-retries 30
+    steps:
+      - name: Where Docker lives
+        run: |
+          findmnt -T /var/lib/docker || true
+          findmnt -T /var/lib/docker/volumes || true
+          docker images
+      - name: Query postgres
+        run: docker run --rm --network host -e PGPASSWORD=probe postgres:16 psql -h 127.0.0.1 -U postgres -c 'select version();'
+
   step:
     if: inputs.job == 'step'
     runs-on: tenki-staging-standard-small-2c-4g
