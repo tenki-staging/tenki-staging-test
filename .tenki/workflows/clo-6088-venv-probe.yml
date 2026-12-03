@@ -14,8 +14,10 @@ jobs:
           out=/tmp/clo-6088-probe.md
           say() { printf '%s\n' "$*" | tee -a "$out"; }
           say "host=$(hostname) ImageVersion=${ImageVersion-<unset>}"
-          say "guest-agent: $(sudo /usr/local/bin/sandbox --version 2>&1 | head -1)"
-          say "guest-agent sha256: $(sudo sha256sum /usr/local/bin/sandbox | cut -c1-16)"
+          say "guest-agent on disk sha256: $(sudo sha256sum /usr/local/bin/sandbox | cut -c1-16)"
+          ga=$(pgrep -o -f 'sandbox guest-agent')
+          say "guest-agent running pid=$ga exe sha256: $(sudo sha256sum /proc/$ga/exe | cut -c1-16)"
+          say "base-snapshot meta: $(sudo cat /etc/tenki-guest-agent-version 2>/dev/null)"
           say "step VIRTUAL_ENV=${VIRTUAL_ENV-<unset>}"
           say "/opt/venv/bin/python: $(ls /opt/venv/bin/python 2>&1)"
           say "/etc/environment PATH/VIRTUAL_ENV lines:"
