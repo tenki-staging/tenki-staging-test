@@ -1,0 +1,107 @@
+# CLO-6002: Docker cache before/after benchmark. Run the same workflow with the Docker cache off and on.
+# Timings come from the GitHub Jobs API step times: Set up runner, Initialize containers, Build, Complete runner.
+# services-hub pulls docker.io images through the registry mirror; services-ecr pulls the same images from
+# public.ecr.aws, which no mirror serves.
+name: docker cache bench
+
+on:
+  workflow_dispatch:
+
+jobs:
+  services-hub:
+    name: services-hub ${{ matrix.rep }}
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: [1, 2]
+    runs-on: tenki-staging-standard-small-2c-4g
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_PASSWORD: test }
+      redis:
+        image: redis:7
+    container: node:20
+    steps:
+      - name: Runner
+        run: echo "BENCH|job=services-hub|rep=${{ matrix.rep }}|runner=$RUNNER_NAME"
+
+  services-ecr:
+    name: services-ecr ${{ matrix.rep }}
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: [1, 2]
+    runs-on: tenki-staging-standard-small-2c-4g
+    services:
+      postgres:
+        image: public.ecr.aws/docker/library/postgres:16
+        env: { POSTGRES_PASSWORD: test }
+      redis:
+        image: public.ecr.aws/docker/library/redis:7
+    container: public.ecr.aws/docker/library/node:20
+    steps:
+      - name: Runner
+        run: echo "BENCH|job=services-ecr|rep=${{ matrix.rep }}|runner=$RUNNER_NAME"
+
+  build:
+    name: build ${{ matrix.rep }}
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: [1, 2]
+    runs-on: tenki-staging-standard-small-2c-4g
+    steps:
+      - name: Docker data at the start of the job
+        run: |
+          echo "BENCH|job=build|rep=${{ matrix.rep }}|runner=$RUNNER_NAME"
+          findmnt -T /var/lib/docker -o TARGET,SOURCE,FSTYPE
+          docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}'
+
+      - name: Build
+        run: |
+          mkdir -p ctx
+          cat > ctx/Dockerfile <<'EOF'
+          FROM public.ecr.aws/docker/library/node:20
+          WORKDIR /app
+          RUN npm init -y >/dev/null && npm install --no-audit --no-fund \
+              typescript@5.6.3 esbuild@0.24.0 @types/node@22.10.1 lodash@4.17.21 express@4.21.1
+          COPY run.txt .
+          RUN wc -c run.txt
+          EOF
+          echo "${{ github.run_id }}-${{ matrix.rep }}" > ctx/run.txt
+          start=$(date +%s)
+          docker build --progress plain -t bench:latest ctx 2>&1 | tee build.log
+          echo "BENCH|job=build|rep=${{ matrix.rep }}|build_s=$(( $(date +%s) - start ))|cached_steps=$(grep -c ' CACHED' build.log)"
+
+  build-heavy:
+    name: build-heavy ${{ matrix.rep }}
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: [1, 2]
+    runs-on: tenki-staging-standard-small-2c-4g
+    steps:
+      - name: Docker data at the start of the job
+        run: |
+          echo "BENCH|job=build-heavy|rep=${{ matrix.rep }}|runner=$RUNNER_NAME"
+          findmnt -T /var/lib/docker -o TARGET,SOURCE,FSTYPE
+          docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}'
+
+      - name: Build
+        run: |
+          mkdir -p ctx
+          cat > ctx/Dockerfile <<'EOF'
+          FROM mcr.microsoft.com/playwright:v1.49.1-noble
+          WORKDIR /app
+          RUN npm init -y >/dev/null && npm install --no-audit --no-fund \
+              @playwright/test@1.49.1 typescript@5.6.3 esbuild@0.24.0 next@15.0.3 react@18.3.1 react-dom@18.3.1 \
+              @aws-sdk/client-s3@3.700.0 googleapis@144.0.0 aws-cdk-lib@2.171.0 @swc/core@1.9.3
+          COPY run.txt .
+          RUN wc -c run.txt
+          EOF
+          echo "${{ github.run_id }}-${{ matrix.rep }}" > ctx/run.txt
+          start=$(date +%s)
+          docker build --progress plain -t bench-heavy:latest ctx 2>&1 | tee build.log
+          size=$(docker image inspect --format '{{.Size}}' bench-heavy:latest)
+          echo "BENCH|job=build-heavy|rep=${{ matrix.rep }}|build_s=$(( $(date +%s) - start ))|cached_steps=$(grep -c ' CACHED' build.log)|image_mb=$(( size / 1000000 ))"
