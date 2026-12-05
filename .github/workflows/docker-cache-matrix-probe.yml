@@ -1,0 +1,28 @@
+# CLO-6123: a matrix job where only one leg uses Docker, like constructive-db's manifest publish.
+# The job must stay on the Docker cache list, and the docker leg should find node:20 in the cache.
+name: docker cache matrix probe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  manifest:
+    strategy:
+      matrix:
+        leg: [docker, a, b, c, d, e]
+    runs-on: tenki-staging-standard-small-2c-4g
+    steps:
+      - name: Docker data at the start of the job
+        run: echo "DOCKERCACHE|leg=${{ matrix.leg }}|$(findmnt -n -T /var/lib/docker -o SOURCE,FSTYPE | tr -s ' ' ',')"
+
+      - name: Use Docker
+        if: matrix.leg == 'docker'
+        run: |
+          echo "DOCKERCACHE|node20_cached=$(docker image inspect node:20 >/dev/null 2>&1 && echo yes || echo no)"
+          start=$(date +%s)
+          docker run --rm node:20 node -e 'console.log("ok")'
+          echo "DOCKERCACHE|run_s=$(( $(date +%s) - start ))"
+
+      - name: No Docker
+        if: matrix.leg != 'docker'
+        run: echo "DOCKERCACHE|leg=${{ matrix.leg }}|no docker"
