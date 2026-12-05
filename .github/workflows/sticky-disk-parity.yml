@@ -1,0 +1,56 @@
+# CLO-6002: the action's sticky disks must keep working after the Docker cache release.
+# main runs publish; the next main run must read back what the previous one wrote. PR runs only read.
+name: sticky disk parity
+
+on:
+  workflow_dispatch:
+  pull_request:
+
+jobs:
+  action:
+    runs-on: tenki-staging-standard-small-2c-4g
+    steps:
+      - name: Mount
+        id: disk
+        uses: LuxorLabs/stickydisk@v1
+        with:
+          key: parity
+          path: ~/.cache/parity
+          fail-on-error: true
+
+      - name: Read what earlier runs wrote, then add this run
+        env:
+          SOURCE: ${{ steps.disk.outputs.source }}
+          GENERATION: ${{ steps.disk.outputs.generation }}
+          MOUNT_STATE: ${{ steps.disk.outputs.mount-state }}
+        run: |
+          echo "PARITY|job=action|event=${{ github.event_name }}|source=$SOURCE|generation=$GENERATION|mount_state=$MOUNT_STATE"
+          findmnt -T ~/.cache/parity -o TARGET,SOURCE,FSTYPE
+          echo "--- runs.txt from earlier runs"
+          cat ~/.cache/parity/runs.txt 2>/dev/null || echo "(empty)"
+          echo "${{ github.run_id }} ${{ github.event_name }} ${{ github.ref_name }} $(date -u +%FT%TZ)" >> ~/.cache/parity/runs.txt
+
+  buildkit:
+    runs-on: tenki-staging-standard-small-2c-4g
+    steps:
+      - name: Start BuildKit on a sticky disk
+        id: buildkit
+        uses: LuxorLabs/stickydisk/buildkit@v1
+        with:
+          key: parity-buildkit
+          path: /var/lib/buildkit
+          fail-on-error: true
+
+      - name: Build an image whose only slow layer can come from the cache
+        env:
+          SOURCE: ${{ steps.buildkit.outputs.source }}
+          GENERATION: ${{ steps.buildkit.outputs.generation }}
+          BUILDER: ${{ steps.buildkit.outputs.name }}
+        run: |
+          echo "PARITY|job=buildkit|event=${{ github.event_name }}|source=$SOURCE|generation=$GENERATION|builder=$BUILDER"
+          findmnt -T /var/lib/buildkit -o TARGET,SOURCE,FSTYPE
+          mkdir -p ctx
+          printf 'FROM alpine:3.20\nRUN sleep 20 && echo parity > /parity\n' > ctx/Dockerfile
+          start=$(date +%s)
+          docker buildx build --builder "$BUILDER" --progress plain ctx 2>&1 | tee build.log
+          echo "PARITY|job=buildkit|build_s=$(( $(date +%s) - start ))|cached_steps=$(grep -c ' CACHED' build.log)"
