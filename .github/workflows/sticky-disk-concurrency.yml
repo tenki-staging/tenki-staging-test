@@ -1,0 +1,43 @@
+# CLO-6148: concurrent mounts of one key on the host, read-only and publishing, after the ledger change.
+name: sticky disk concurrency
+
+on:
+  workflow_dispatch:
+
+jobs:
+  mount:
+    name: ${{ matrix.commit }} ${{ matrix.rep }}
+    strategy:
+      fail-fast: false
+      matrix:
+        commit: [never, auto]
+        rep: [1, 2, 3]
+    runs-on: tenki-staging-standard-small-2c-4g
+    timeout-minutes: 10
+    steps:
+      - name: Wait for the job record
+        run: sleep 8
+
+      - name: Before mount
+        run: echo "T0=$(date +%s.%N)" >> "$GITHUB_ENV"
+
+      - name: Mount
+        id: disk
+        uses: LuxorLabs/stickydisk@v1
+        with:
+          key: clo-6148
+          path: ~/.cache/clo-6148
+          commit: ${{ matrix.commit }}
+          fail-on-error: true
+
+      - name: After mount
+        env:
+          SOURCE: ${{ steps.disk.outputs.source }}
+          GENERATION: ${{ steps.disk.outputs.generation }}
+        run: |
+          t1=$(date +%s.%N)
+          mount_ms=$(awk -v a="$T0" -v b="$t1" 'BEGIN { printf "%d", (b - a) * 1000 }')
+          echo "MOUNTINFO|commit=${{ matrix.commit }}|rep=${{ matrix.rep }}|source=$SOURCE|generation=$GENERATION|mount_ms=$mount_ms"
+          findmnt -T ~/.cache/clo-6148 -o TARGET,SOURCE,FSTYPE
+          cat ~/.cache/clo-6148/runs.txt 2>/dev/null | tail -3 || true
+          echo "${{ github.run_id }}-${{ matrix.commit }}-${{ matrix.rep }}" >> ~/.cache/clo-6148/runs.txt
