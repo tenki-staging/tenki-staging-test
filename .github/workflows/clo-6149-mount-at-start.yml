@@ -1,0 +1,29 @@
+# CLO-6149: time a sticky disk mount at the very start of a job, where it can beat GitHub's in_progress webhook.
+name: clo-6149 mount at start
+
+on:
+  workflow_dispatch:
+
+jobs:
+  mount:
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [1, 2, 3, 4, 5, 6, 7, 8]
+    runs-on: tenki-staging-standard-small-2c-4g
+    steps:
+      - name: Start clock
+        run: date +%s%3N > /tmp/t0
+
+      - name: Mount
+        id: disk
+        uses: LuxorLabs/stickydisk@v1
+        with:
+          key: clo-6149
+          path: ~/.cache/clo6149
+          commit: never
+
+      - name: Report
+        run: |
+          t1=$(date +%s%3N)
+          echo "CLO6149|leg=${{ matrix.leg }}|source=${{ steps.disk.outputs.source }}|mount_ms=$(( t1 - $(cat /tmp/t0) ))|runner=$RUNNER_NAME|t0=$(cat /tmp/t0)"
