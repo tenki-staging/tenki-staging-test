@@ -1,0 +1,49 @@
+# CLO-6198: a failed sticky disk storage check must not stop a job that already holds a disk.
+# Dispatch it, break the host's storage check while it writes, and check it finishes with no write gap.
+name: clo-6198 health check
+
+on:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: How long the job keeps writing to the sticky disk
+        default: "420"
+      key:
+        description: Sticky disk key
+        default: clo6198
+
+jobs:
+  write:
+    runs-on: tenki-staging-standard-small-2c-4g
+    steps:
+      - name: Mount
+        id: disk
+        uses: LuxorLabs/stickydisk@v1
+        with:
+          key: ${{ inputs.key }}
+          path: ~/.cache/clo6198
+          fail-on-error: false
+
+      - name: Write to the disk until time runs out
+        env:
+          SOURCE: ${{ steps.disk.outputs.source }}
+          GENERATION: ${{ steps.disk.outputs.generation }}
+          MOUNT_STATE: ${{ steps.disk.outputs.mount-state }}
+          SECONDS_TO_RUN: ${{ inputs.seconds }}
+        run: |
+          echo "CLO6198|start|$(date -u +%FT%TZ)|source=$SOURCE|generation=$GENERATION|mount_state=$MOUNT_STATE"
+          findmnt -T ~/.cache/clo6198 -o TARGET,SOURCE,FSTYPE || true
+          end=$(( $(date +%s) + SECONDS_TO_RUN ))
+          n=0
+          max=0
+          while [ "$(date +%s)" -lt "$end" ]; do
+            started=$(date +%s%N)
+            dd if=/dev/urandom of="$HOME/.cache/clo6198/w.$(( n % 20 ))" bs=1M count=4 oflag=direct,dsync status=none
+            ms=$(( ($(date +%s%N) - started) / 1000000 ))
+            [ "$ms" -gt "$max" ] && max=$ms
+            n=$(( n + 1 ))
+            echo "CLO6198|$(date -u +%T)|write=$n|ms=$ms"
+            sleep 2
+          done
+          sync
+          echo "CLO6198|done|$(date -u +%FT%TZ)|writes=$n|max_ms=$max"
