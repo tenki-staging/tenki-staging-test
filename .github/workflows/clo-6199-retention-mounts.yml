@@ -1,0 +1,141 @@
+# CLO-6199: jobs that mounted a sticky disk before retention removes an old version must still read correct data.
+# seed-1 writes a 256 MiB payload into the first version; seed-2 and seed-3 add versions on top without touching it.
+# In race, "save" publishes a fourth version, so retention retires the first while the readers still mount the third.
+# Readers wait, then check every MiB of the payload. Before the fix they read zeros once the first version is removed.
+name: clo-6199 retention under mounts
+
+on:
+  workflow_dispatch:
+    inputs:
+      key:
+        description: Sticky disk key, new for every run
+        required: true
+      read_delay:
+        description: Seconds readers wait after mounting before they read the payload
+        default: "300"
+
+jobs:
+  seed-1:
+    runs-on: tenki-staging-standard-small-2c-4g
+    steps:
+      - name: Mount
+        id: disk
+        uses: LuxorLabs/stickydisk@v1
+        with:
+          key: ${{ inputs.key }}
+          path: ~/.cache/clo6199
+          fail-on-error: true
+      - name: Write the payload into the first version
+        env:
+          GENERATION: ${{ steps.disk.outputs.generation }}
+        run: |
+          echo "CLO6199|job=seed-1|generation=${GENERATION:-0}|at=$(date -u +%FT%T.%3NZ)"
+          python3 - "$HOME/.cache/clo6199/payload.bin" <<'PY'
+          import hashlib, random, sys
+          rng, digest = random.Random(6199), hashlib.sha256()
+          with open(sys.argv[1], "wb") as out:
+              for _ in range(256):
+                  chunk = rng.randbytes(1 << 20)
+                  out.write(chunk)
+                  digest.update(chunk)
+          print("CLO6199|payload_sha256=" + digest.hexdigest())
+          PY
+          sync
+
+  seed-2:
+    needs: seed-1
+    runs-on: tenki-staging-standard-small-2c-4g
+    steps:
+      - name: Wait for the previous version to be saved
+        run: sleep 120
+      - name: Mount
+        id: disk
+        uses: LuxorLabs/stickydisk@v1
+        with:
+          key: ${{ inputs.key }}
+          path: ~/.cache/clo6199
+          fail-on-error: true
+      - name: Add a version without touching the payload
+        env:
+          GENERATION: ${{ steps.disk.outputs.generation }}
+        run: |
+          echo "CLO6199|job=seed-2|generation=$GENERATION|at=$(date -u +%FT%T.%3NZ)"
+          test "$GENERATION" = 1
+          date -u > "$HOME/.cache/clo6199/marker-2" && sync
+
+  seed-3:
+    needs: seed-2
+    runs-on: tenki-staging-standard-small-2c-4g
+    steps:
+      - name: Wait for the previous version to be saved
+        run: sleep 120
+      - name: Mount
+        id: disk
+        uses: LuxorLabs/stickydisk@v1
+        with:
+          key: ${{ inputs.key }}
+          path: ~/.cache/clo6199
+          fail-on-error: true
+      - name: Add a version without touching the payload
+        env:
+          GENERATION: ${{ steps.disk.outputs.generation }}
+        run: |
+          echo "CLO6199|job=seed-3|generation=$GENERATION|at=$(date -u +%FT%T.%3NZ)"
+          test "$GENERATION" = 2
+          date -u > "$HOME/.cache/clo6199/marker-3" && sync
+
+  race:
+    needs: seed-3
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leg: save
+            commit: auto
+          - leg: read-consumer-1
+            commit: never
+          - leg: read-consumer-2
+            commit: never
+          - leg: read-publisher-1
+            commit: auto
+          - leg: read-publisher-2
+            commit: auto
+    runs-on: tenki-staging-standard-small-2c-4g
+    steps:
+      - name: Wait for the third version to be saved
+        run: sleep 120
+      - name: Mount
+        id: disk
+        uses: LuxorLabs/stickydisk@v1
+        with:
+          key: ${{ inputs.key }}
+          path: ~/.cache/clo6199
+          commit: ${{ matrix.commit }}
+          fail-on-error: true
+      - name: Check the mounted version
+        env:
+          GENERATION: ${{ steps.disk.outputs.generation }}
+        run: |
+          echo "CLO6199|leg=${{ matrix.leg }}|generation=$GENERATION|mounted_at=$(date -u +%FT%T.%3NZ)|runner=$RUNNER_NAME"
+          test "$GENERATION" = 3
+      - name: Publish the fourth version
+        if: matrix.leg == 'save'
+        run: date -u > "$HOME/.cache/clo6199/marker-4" && sync
+      - name: Read the payload after retention had time to act
+        if: matrix.leg != 'save'
+        run: |
+          sleep ${{ inputs.read_delay }}
+          echo "CLO6199|leg=${{ matrix.leg }}|read_at=$(date -u +%FT%T.%3NZ)"
+          python3 - "$HOME/.cache/clo6199/payload.bin" "${{ matrix.leg }}" <<'PY'
+          import random, sys
+          rng = random.Random(6199)
+          bad = zero = 0
+          with open(sys.argv[1], "rb") as payload:
+              for _ in range(256):
+                  want, got = rng.randbytes(1 << 20), payload.read(1 << 20)
+                  if got != want:
+                      bad += 1
+                      zero += got.count(0) == len(got)
+          print(f"CLO6199|leg={sys.argv[2]}|bad_mib={bad}|zero_mib={zero}")
+          sys.exit(1 if bad else 0)
+          PY
