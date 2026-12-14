@@ -1,0 +1,50 @@
+# CLO-6182: keep sticky disks mounted for a few minutes, so engine checks of a running job's disk are visible.
+name: clo-6182 long mount
+
+on:
+  workflow_dispatch:
+    inputs:
+      hold_seconds:
+        default: "180"
+
+jobs:
+  consumer:
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [1, 2, 3]
+    runs-on: tenki-staging-standard-small-2c-4g
+    steps:
+      - name: Mount
+        id: disk
+        uses: LuxorLabs/stickydisk@v1
+        with:
+          key: clo-6182
+          path: ~/.cache/clo6182
+          commit: never
+          fail-on-error: true
+
+      - name: Hold the disk
+        run: |
+          echo "CLO6182|job=consumer|leg=${{ matrix.leg }}|source=${{ steps.disk.outputs.source }}|runner=$RUNNER_NAME|start=$(date -u +%FT%TZ)"
+          sleep ${{ inputs.hold_seconds }}
+          echo "CLO6182|job=consumer|leg=${{ matrix.leg }}|end=$(date -u +%FT%TZ)"
+
+  publisher:
+    runs-on: tenki-staging-standard-small-2c-4g
+    steps:
+      - name: Mount
+        id: disk
+        uses: LuxorLabs/stickydisk@v1
+        with:
+          key: clo-6182-publish
+          path: ~/.cache/clo6182p
+          fail-on-error: true
+
+      - name: Write and hold the disk
+        run: |
+          echo "CLO6182|job=publisher|source=${{ steps.disk.outputs.source }}|generation=${{ steps.disk.outputs.generation }}|runner=$RUNNER_NAME|start=$(date -u +%FT%TZ)"
+          echo "${{ github.run_id }} $(date -u +%FT%TZ)" >> ~/.cache/clo6182p/runs.txt
+          cat ~/.cache/clo6182p/runs.txt
+          sleep ${{ inputs.hold_seconds }}
+          echo "CLO6182|job=publisher|end=$(date -u +%FT%TZ)"
