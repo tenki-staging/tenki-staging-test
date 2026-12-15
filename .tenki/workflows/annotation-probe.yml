@@ -16,7 +16,11 @@ jobs:
           echo "::error::probe error without a file"
           echo "::error file=main.go,line=4,endLine=5,title=Probe error::probe error on main.go lines 4-5"
           echo "probe: plain line after the commands"
-      - name: Exit with code 3
+      - name: Exit with code 3 unless the toggle says pass
         run: |
+          outcome=$(curl -fsSL -H 'Accept: application/vnd.github.raw' \
+            "https://api.github.com/repos/tenki-staging/tenki-staging-test/contents/outcome?ref=claude/clo-5390-toggle")
+          echo "probe: toggle says ${outcome}; GITHUB_RUN_ATTEMPT=${GITHUB_RUN_ATTEMPT:-unset}"
+          if [ "${outcome}" = "pass" ]; then exit 0; fi
           echo "probe: about to exit 3"
           exit 3
