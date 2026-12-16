@@ -1,0 +1,24 @@
+# CLO-6294: verify the BuildKit lifecycle smoke script for tenki.app#7456. Temporary test.
+name: clo-6294 smoke
+
+on:
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: main's unmodified script (reproduces the failure)
+        continue-on-error: true
+        working-directory: clo-6294-smoke/old
+        run: npm run smoke:buildkit
+      - name: Fixed script, first run
+        working-directory: clo-6294-smoke/new
+        run: npm run smoke:buildkit
+      - name: Fixed script, second run
+        working-directory: clo-6294-smoke/new
+        run: npm run smoke:buildkit
