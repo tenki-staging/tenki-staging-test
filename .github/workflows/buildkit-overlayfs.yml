@@ -1,0 +1,45 @@
+# CLO-6294: BuildKit on sticky disks with the unreleased action from tenki.app#7456. Temporary test.
+# main runs publish; PR runs cannot publish and should get a writable copy of the cache.
+name: buildkit overlayfs
+
+on:
+  workflow_dispatch:
+  pull_request:
+
+jobs:
+  buildkit:
+    runs-on: tenki-staging-standard-small-2c-4g
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start BuildKit on a sticky disk
+        id: buildkit
+        uses: ./.github/actions/stickydisk/buildkit
+        with:
+          key: clo-6294-buildkit
+          path: ~/.cache/luxor-buildkit
+
+      - name: Build
+        env:
+          SOURCE: ${{ steps.buildkit.outputs.source }}
+          GENERATION: ${{ steps.buildkit.outputs.generation }}
+          BUILDER: ${{ steps.buildkit.outputs.name }}
+        run: |
+          state=~/.cache/luxor-buildkit
+          snapshotter=$(docker buildx inspect "$BUILDER" | sed -n 's/.*org.mobyproject.buildkit.worker.snapshotter: *//p' | head -1)
+          echo "CLO6294|event=${{ github.event_name }}|source=$SOURCE|generation=$GENERATION|snapshotter=$snapshotter"
+          findmnt -T "$state" -o TARGET,SOURCE,FSTYPE,OPTIONS
+          sudo ls "$state"
+          mkdir -p ctx
+          cat > ctx/Dockerfile <<'EOF'
+          FROM alpine:3.20
+          RUN apk add --no-cache sudo && adduser -D builder && echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
+          RUN sleep 20 && echo slow > /slow
+          RUN for i in $(seq 1 30); do echo "$i" > "/step-$i"; done
+          USER builder
+          RUN sudo id -u > /tmp/sudo-uid && test "$(cat /tmp/sudo-uid)" = 0
+          EOF
+          start=$(date +%s)
+          docker buildx build --builder "$BUILDER" --progress plain ctx 2>&1 | tee build.log
+          echo "CLO6294|build_s=$(( $(date +%s) - start ))|cached_steps=$(grep -c ' CACHED' build.log)"
+          sudo du -sh "$state"/runc-* 2>/dev/null || true
