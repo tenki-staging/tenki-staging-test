@@ -1,0 +1,75 @@
+# CLO-6295: reproduce a sticky disk save whose ext4 check runs past node-agent's 2-minute limit on a 70 GiB disk.
+# Run it from main so every disk publishes. Each job fills a disk with a different shape and times e2fsck on it.
+name: clo-6295 verify timeout
+
+on:
+  workflow_dispatch:
+    inputs:
+      key_suffix:
+        description: Appended to the sticky disk keys; a new value starts from an empty disk
+        required: false
+        default: ""
+
+jobs:
+  smallfiles:
+    runs-on: tenki-staging-standard-small-2c-4g
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Mount
+        uses: LuxorLabs/stickydisk@v1
+        with:
+          key: clo6295-smallfiles${{ inputs.key_suffix }}
+          path: ~/.cache/clo6295
+          fail-on-error: true
+
+      - name: Write one million 1 KiB files
+        run: |
+          echo "PROBE|job=smallfiles|runner=$RUNNER_NAME"
+          start=$(date +%s)
+          python3 - <<'EOF'
+          import os
+          root = os.path.expanduser("~/.cache/clo6295/small")
+          payload = b"x" * 1024
+          for d in range(1000):
+              path = os.path.join(root, f"d{d:04d}")
+              os.makedirs(path, exist_ok=True)
+              for f in range(1000):
+                  with open(os.path.join(path, f"f{f:04d}"), "wb") as out:
+                      out.write(payload)
+          EOF
+          echo "PROBE|job=smallfiles|write_s=$(( $(date +%s) - start ))"
+
+      - name: Time e2fsck on the sticky disk
+        run: bash .github/scripts/clo6295-fsck-probe.sh smallfiles ~/.cache/clo6295
+
+      - name: Time e2fsck on the empty Docker cache disk
+        run: bash .github/scripts/clo6295-fsck-probe.sh smallfiles-docker /var/lib/docker
+
+  bigfiles:
+    runs-on: tenki-staging-standard-small-2c-4g
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Mount
+        uses: LuxorLabs/stickydisk@v1
+        with:
+          key: clo6295-bigfiles${{ inputs.key_suffix }}
+          path: ~/.cache/clo6295
+          fail-on-error: true
+
+      - name: Write sixteen 1 GiB files
+        run: |
+          echo "PROBE|job=bigfiles|runner=$RUNNER_NAME"
+          mkdir -p ~/.cache/clo6295/big
+          start=$(date +%s)
+          for i in $(seq 1 16); do head -c 1G /dev/urandom > ~/.cache/clo6295/big/f$i; done
+          echo "PROBE|job=bigfiles|write_s=$(( $(date +%s) - start ))"
+
+      - name: Time e2fsck on the sticky disk
+        run: bash .github/scripts/clo6295-fsck-probe.sh bigfiles ~/.cache/clo6295
+
+      - name: Time e2fsck on the empty Docker cache disk
+        run: bash .github/scripts/clo6295-fsck-probe.sh bigfiles-docker /var/lib/docker
