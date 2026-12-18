@@ -1,0 +1,84 @@
+# CLO-6336: Nx's self-hosted remote cache served by the runner's Actions cache.
+# A seed job builds and uploads; a job on a fresh VM must restore the output from the
+# remote cache. Verdicts only: this repo and its logs are public.
+name: clo-6336 nx remote cache
+
+on:
+  workflow_dispatch:
+
+env:
+  NX_DAEMON: "false"
+  NX_NO_CLOUD: "true"
+  NX_VERSION: "22.7.5"
+
+jobs:
+  seed:
+    runs-on: tenki-staging-standard-small-2c-4g
+    steps:
+      - name: nx server handed to the job
+        run: |
+          echo "nx_server_set=$([ -n "${NX_SELF_HOSTED_REMOTE_CACHE_SERVER:-}" ] && echo yes || echo no)"
+          echo "nx_server_path=$(printf '%s' "${NX_SELF_HOSTED_REMOTE_CACHE_SERVER:-}" | sed 's|^[a-z]*://[^/]*||')"
+          echo "nx_token_set=$([ -n "${NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN:-}" ] && echo yes || echo no)"
+      - name: nx workspace
+        run: |
+          mkdir -p ws/proj && cd ws
+          printf '{"name":"nx-probe","private":true,"devDependencies":{"nx":"%s"}}\n' "$NX_VERSION" > package.json
+          echo '{"neverConnectToCloud":true}' > nx.json
+          cat > proj/project.json <<'EOF'
+          {"name":"proj","targets":{"build":{"executor":"nx:run-commands","cache":true,
+            "inputs":["{projectRoot}/src.txt"],"outputs":["{workspaceRoot}/dist/proj"],
+            "options":{"command":"mkdir -p dist/proj && cp proj/src.txt dist/proj/out.txt && sleep 5 && echo built"}}}}
+          EOF
+          echo "run ${{ github.run_id }}-${{ github.run_attempt }}" > proj/src.txt
+          npm install --no-audit --no-fund --loglevel=error
+      - name: nx build
+        working-directory: ws
+        run: |
+          set -o pipefail
+          start=$(date +%s%N)
+          npx nx build proj | tee ../build.log
+          echo "build_ms=$(( ($(date +%s%N) - start) / 1000000 ))"
+          echo "remote_cache_hit=$(grep -c '\[remote cache\]' ../build.log)"
+          echo "output_ok=$(grep -qx "run ${{ github.run_id }}-${{ github.run_attempt }}" dist/proj/out.txt && echo yes || echo no)"
+
+  consume:
+    needs: seed
+    runs-on: tenki-staging-standard-small-2c-4g
+    steps:
+      - name: nx workspace
+        run: |
+          mkdir -p ws/proj && cd ws
+          printf '{"name":"nx-probe","private":true,"devDependencies":{"nx":"%s"}}\n' "$NX_VERSION" > package.json
+          echo '{"neverConnectToCloud":true}' > nx.json
+          cat > proj/project.json <<'EOF'
+          {"name":"proj","targets":{"build":{"executor":"nx:run-commands","cache":true,
+            "inputs":["{projectRoot}/src.txt"],"outputs":["{workspaceRoot}/dist/proj"],
+            "options":{"command":"mkdir -p dist/proj && cp proj/src.txt dist/proj/out.txt && sleep 5 && echo built"}}}}
+          EOF
+          echo "run ${{ github.run_id }}-${{ github.run_attempt }}" > proj/src.txt
+          npm install --no-audit --no-fund --loglevel=error
+      - name: nx build
+        working-directory: ws
+        run: |
+          set -o pipefail
+          start=$(date +%s%N)
+          npx nx build proj | tee ../build.log
+          echo "build_ms=$(( ($(date +%s%N) - start) / 1000000 ))"
+          echo "remote_cache_hit=$(grep -c '\[remote cache\]' ../build.log)"
+          echo "output_ok=$(grep -qx "run ${{ github.run_id }}-${{ github.run_attempt }}" dist/proj/out.txt && echo yes || echo no)"
+      - name: verdict
+        run: |
+          hits=$(grep -c '\[remote cache\]' build.log || true)
+          echo "remote_cache_hit=$hits"
+          [ "$hits" -ge 1 ] || { echo "::error::the fresh VM rebuilt instead of restoring from the remote cache"; exit 1; }
+
+  workflow-override:
+    runs-on: tenki-staging-standard-small-2c-4g
+    env:
+      NX_SELF_HOSTED_REMOTE_CACHE_SERVER: http://workflow.example/nx
+    steps:
+      - name: the workflow's own value wins
+        run: |
+          echo "nx_server_is_workflow_value=$([ "$NX_SELF_HOSTED_REMOTE_CACHE_SERVER" = http://workflow.example/nx ] && echo yes || echo no)"
+          [ "$NX_SELF_HOSTED_REMOTE_CACHE_SERVER" = http://workflow.example/nx ]
