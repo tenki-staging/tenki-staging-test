@@ -31,7 +31,8 @@ jobs:
             "options":{"command":"mkdir -p dist/proj && cp proj/src.txt dist/proj/out.txt && sleep 5 && echo built"}}}}
           EOF
           echo "run ${{ github.run_id }}-${{ github.run_attempt }}" > proj/src.txt
-          npm install --no-audit --no-fund --loglevel=error
+          # The staging npm mirror on lbm-21-3 refuses connections; Nx is what this probe tests.
+          npm install --no-audit --no-fund --loglevel=error --registry=https://registry.npmjs.org/
       - name: nx build
         working-directory: ws
         run: |
@@ -57,7 +58,8 @@ jobs:
             "options":{"command":"mkdir -p dist/proj && cp proj/src.txt dist/proj/out.txt && sleep 5 && echo built"}}}}
           EOF
           echo "run ${{ github.run_id }}-${{ github.run_attempt }}" > proj/src.txt
-          npm install --no-audit --no-fund --loglevel=error
+          # The staging npm mirror on lbm-21-3 refuses connections; Nx is what this probe tests.
+          npm install --no-audit --no-fund --loglevel=error --registry=https://registry.npmjs.org/
       - name: nx build
         working-directory: ws
         run: |
