@@ -1,0 +1,74 @@
+# CLO-6259: after retention flattens a version, its recorded size must include the data it took over from its parent.
+# save-1 writes a 3 GiB payload. save-2 adds 64 MiB and rewrites 64 MiB of the payload in place. save-3 and save-4 add 64 MiB each.
+# With three retained versions, save-4 retires version 1, so version 2 is flattened and then really holds about 3.1 GiB.
+name: clo-6259 flattened size
+
+run-name: clo-6259 ${{ inputs.key }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      key:
+        description: Sticky disk key, new for every run
+        required: true
+
+jobs:
+  save-1:
+    runs-on: tenki-staging-standard-small-2c-4g
+    steps:
+      - name: Mount
+        id: disk
+        uses: LuxorLabs/stickydisk@v1
+        with:
+          key: ${{ inputs.key }}
+          path: ~/.cache/clo6259
+          size: 8GiB
+          fail-on-error: true
+      - name: Write the payload
+        run: |
+          cd "$HOME/.cache/clo6259"
+          dd if=/dev/urandom of=payload.bin bs=1M count=3072 status=none
+          sha256sum payload.bin > payload.sha256
+          sync
+          df -m . ; echo "CLO6259|job=save-1|at=$(date -u +%FT%T.%3NZ)"
+
+  save-2:
+    needs: save-1
+    runs-on: tenki-staging-standard-small-2c-4g
+    steps: &save
+      - name: Wait for the previous version to be saved
+        run: sleep 90
+      - name: Mount
+        id: disk
+        uses: LuxorLabs/stickydisk@v1
+        with:
+          key: ${{ inputs.key }}
+          path: ~/.cache/clo6259
+          size: 8GiB
+          fail-on-error: true
+      - name: Check the payload, then add a small change
+        env:
+          GENERATION: ${{ steps.disk.outputs.generation }}
+        run: |
+          cd "$HOME/.cache/clo6259"
+          job="${GITHUB_JOB#save-}"
+          echo "CLO6259|job=save-$job|generation=$GENERATION|at=$(date -u +%FT%T.%3NZ)"
+          test "$GENERATION" = "$((job - 1))"
+          sha256sum -c payload.sha256
+          dd if=/dev/urandom of="added-$job.bin" bs=1M count=64 status=none
+          if [ "$job" = 2 ]; then
+            dd if=/dev/urandom of=payload.bin bs=1M count=64 conv=notrunc status=none
+            sha256sum payload.bin > payload.sha256
+          fi
+          sync
+          df -m .
+
+  save-3:
+    needs: save-2
+    runs-on: tenki-staging-standard-small-2c-4g
+    steps: *save
+
+  save-4:
+    needs: save-3
+    runs-on: tenki-staging-standard-small-2c-4g
+    steps: *save
