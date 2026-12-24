@@ -37,7 +37,7 @@ jobs:
     runs-on: tenki-staging-standard-small-2c-4g
     steps: &save
       - name: Wait for the previous version to be saved
-        run: sleep 90
+        run: sleep 20
       - name: Mount
         id: disk
         uses: LuxorLabs/stickydisk@v1
