@@ -9,11 +9,16 @@ on:
   workflow_dispatch:
     inputs:
       key:
-        description: Sticky disk key, new for every run
+        description: Sticky disk key, new for every run unless only_save_5 is set
         required: true
+      only_save_5:
+        description: Add version 5 to a key from an earlier run, which retires version 2 and flattens version 3
+        type: boolean
+        default: false
 
 jobs:
   save-1:
+    if: ${{ !inputs.only_save_5 }}
     runs-on: tenki-staging-standard-small-2c-4g
     steps:
       - name: Mount
@@ -70,5 +75,10 @@ jobs:
 
   save-4:
     needs: save-3
+    runs-on: tenki-staging-standard-small-2c-4g
+    steps: *save
+
+  save-5:
+    if: ${{ inputs.only_save_5 }}
     runs-on: tenki-staging-standard-small-2c-4g
     steps: *save
