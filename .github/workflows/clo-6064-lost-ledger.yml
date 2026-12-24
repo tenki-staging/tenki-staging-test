@@ -1,0 +1,66 @@
+# CLO-6064: sticky disks whose host lost its record of them, and old versions that cannot be removed.
+# Each leg mounts its own key, reads what earlier runs wrote, and adds a line. Run it from main so disks publish.
+name: clo-6064 lost ledger
+
+on:
+  workflow_dispatch:
+    inputs:
+      key_prefix:
+        description: Sticky disk key prefix; each leg appends its name
+        required: true
+      legs:
+        description: JSON array of leg names
+        default: '["a"]'
+      hold_seconds:
+        description: Seconds to hold the job while its disk is mounted
+        default: "5"
+      post_hold_seconds:
+        description: Seconds to keep the runner alive after the disk was unmounted
+        default: "0"
+      fail:
+        description: Fail the job, so its disk is not saved
+        type: boolean
+        default: false
+
+run-name: clo-6064 ${{ inputs.key_prefix }} ${{ inputs.legs }} fail=${{ inputs.fail }}
+
+jobs:
+  disk:
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: ${{ fromJSON(inputs.legs) }}
+    runs-on: tenki-staging-standard-small-2c-4g
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Keep the runner alive after the disk is unmounted
+        uses: ./.github/actions/clo-6064-hold
+        with:
+          seconds: ${{ inputs.post_hold_seconds }}
+
+      - name: Mount
+        id: disk
+        uses: LuxorLabs/stickydisk@v1
+        with:
+          key: ${{ inputs.key_prefix }}-${{ matrix.leg }}
+          path: ~/.cache/clo6064
+          size: 1GiB
+          fail-on-error: true
+
+      - name: Read earlier runs and add this one
+        env:
+          SOURCE: ${{ steps.disk.outputs.source }}
+          GENERATION: ${{ steps.disk.outputs.generation }}
+        run: |
+          echo "CLO6064|leg=${{ matrix.leg }}|source=$SOURCE|generation=$GENERATION|runner=$RUNNER_NAME|at=$(date -u +%FT%TZ)"
+          echo "CLO6064|leg=${{ matrix.leg }}|earlier_runs=$(cat ~/.cache/clo6064/runs.txt 2>/dev/null | wc -l)"
+          echo "${{ github.run_id }} $(date -u +%FT%TZ)" >> ~/.cache/clo6064/runs.txt
+          head -c 16M /dev/urandom > ~/.cache/clo6064/payload-${{ github.run_id }}.bin
+          sync
+          sleep ${{ inputs.hold_seconds }}
+
+      - name: Fail so the disk is not saved
+        if: inputs.fail
+        run: exit 1

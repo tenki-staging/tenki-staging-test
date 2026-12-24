@@ -1,0 +1,11 @@
+name: Hold the runner after the job's steps
+description: Sleeps in its post step. Placed before a sticky disk step, it runs after that step has unmounted the disk.
+inputs:
+  seconds:
+    description: How long to keep the runner alive
+    required: true
+runs:
+  using: node20
+  main: main.js
+  post: post.js
+  post-if: always()
