@@ -49,6 +49,7 @@ jobs:
           . "$RUNNER_TEMP/lib.sh"
           state start
           docker info --format 'PR7696|docker={{.ServerVersion}}|driver={{.Driver}}'
+          echo "PR7696|job env BUILDX_CONFIG=${BUILDX_CONFIG-unset}|other processes with it=$(sudo grep -lz '^BUILDX_CONFIG=' /proc/[0-9]*/environ 2>/dev/null | wc -l)|state dir=$(sudo ls -A /run/docker-cache-buildx 2>&1 | tr '\n' ' ')|builder=$(docker buildx inspect 2>/dev/null | sed -n 's/^Name: *//p' | head -1)"
           echo "PR7696|user=$(id -un)|buildx_dir=$(stat -c '%U:%G %a born %w' ~/.docker/buildx 2>&1)|lock=$(stat -c '%U:%G %a' ~/.docker/buildx/.lock 2>&1)"
           docker image ls --format 'PR7696|image|{{.Repository}}:{{.Tag}}|{{.Size}}'
           echo "PR7696|prunes_still_running=$(pgrep -fc 'docker (builder|image|network) ' || true)"
