@@ -60,6 +60,8 @@ jobs:
             left=$((itotal * 94 / 100 - iused)); n=$((left < 150000 ? left : 150000)); [ "$n" -lt 10000 ] && n=10000
             files "seed-$GITHUB_RUN_ID-$i" "$n" | docker buildx build --progress=quiet --output type=cacheonly -
           done
+          # A build that only fills the cache raises no Docker event, and a job without one is not saved.
+          docker run --rm busybox true
           state seeded
           docker system df
       - name: Build an image that needs 10% of the inodes
