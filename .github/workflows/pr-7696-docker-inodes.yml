@@ -147,6 +147,7 @@ jobs:
         run: |
           docker image inspect own:1 --format 'PR7696|own={{.Id}}|{{.Size}}'
           docker run --rm own:1 true
+          if printf 'FROM busybox\nRUN echo %s > /x\n' "$GITHUB_RUN_ID" | docker build -q -t small:1 - > "$RUNNER_TEMP/build.log" 2>&1; then echo "PR7696|small build ok"; else echo "PR7696|small build failed|$(tail -n 1 "$RUNNER_TEMP/build.log")"; exit 1; fi
       - *end
 
   # Which command leaves a root-owned ~/.docker/buildx behind, and whether BUILDX_CONFIG avoids it. Needs no cache.
