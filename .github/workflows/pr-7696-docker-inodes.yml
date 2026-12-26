@@ -15,11 +15,16 @@ on:
       only:
         description: Jobs to run
         default: cache-full images-full space-heavy
+      buildx_config:
+        description: Keep the job's own buildx state out of ~/.docker/buildx
+        type: boolean
+        default: false
 
 permissions: {}
 
 env:
   PHASE: ${{ inputs.phase }}
+  OWN_BUILDX: ${{ inputs.buildx_config }}
 
 jobs:
   # Inodes full of build cache, as in the incident.
@@ -44,6 +49,7 @@ jobs:
           . "$RUNNER_TEMP/lib.sh"
           state start
           docker info --format 'PR7696|docker={{.ServerVersion}}|driver={{.Driver}}'
+          echo "PR7696|user=$(id -un)|buildx_dir=$(stat -c '%U:%G %a born %w' ~/.docker/buildx 2>&1)|lock=$(stat -c '%U:%G %a' ~/.docker/buildx/.lock 2>&1)"
           docker image ls --format 'PR7696|image|{{.Repository}}:{{.Tag}}|{{.Size}}'
           echo "PR7696|prunes_still_running=$(pgrep -fc 'docker (builder|image|network) ' || true)"
       - &list
@@ -69,6 +75,7 @@ jobs:
         run: |
           . "$RUNNER_TEMP/lib.sh"
           itotal=$(df --output=itotal /var/lib/docker | tail -n 1)
+          if [ "$OWN_BUILDX" = true ]; then export BUILDX_CONFIG="$RUNNER_TEMP/buildx"; echo "PR7696|own BUILDX_CONFIG"; fi
           build() { files "work-$GITHUB_RUN_ID" "$((itotal / 10))" | docker build --progress=plain -t app:latest - > "$RUNNER_TEMP/build.log" 2>&1; }
           if ! build; then
             echo "PR7696|first build failed"
@@ -141,3 +148,20 @@ jobs:
           docker image inspect own:1 --format 'PR7696|own={{.Id}}|{{.Size}}'
           docker run --rm own:1 true
       - *end
+
+  # Which command leaves a root-owned ~/.docker/buildx behind, and whether BUILDX_CONFIG avoids it. Needs no cache.
+  buildx-owner:
+    if: contains(inputs.only, 'buildx-owner')
+    runs-on: tenki-staging-standard-small-2c-4g
+    timeout-minutes: 10
+    steps:
+      - name: Prune as the node-agent does, with and without BUILDX_CONFIG
+        run: |
+          show() { echo "PR7696|owner|$1|dir=$(stat -c '%U %a' ~/.docker/buildx 2>&1 | tail -c 60)|build=$(printf 'FROM scratch\nLABEL a=%s\n' "$RANDOM" | docker build -q - >/dev/null 2>"$RUNNER_TEMP/e" && echo ok || tail -n 1 "$RUNNER_TEMP/e")"; }
+          echo "PR7696|owner|before|dir=$(stat -c '%U %a' ~/.docker/buildx 2>&1 | tail -c 60)"
+          sudo rm -rf ~/.docker/buildx
+          sudo env HOME="$HOME" BUILDX_CONFIG=/run/luxor-buildx sh -c 'docker builder prune -f --filter until=1h >/dev/null'
+          show "root prune with BUILDX_CONFIG"
+          sudo rm -rf ~/.docker/buildx
+          sudo env HOME="$HOME" sh -c 'docker builder prune -f --filter until=1h >/dev/null'
+          show "root prune without it"
