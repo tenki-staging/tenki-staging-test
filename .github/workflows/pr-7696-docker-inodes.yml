@@ -69,7 +69,7 @@ jobs:
         run: |
           . "$RUNNER_TEMP/lib.sh"
           itotal=$(df --output=itotal /var/lib/docker | tail -n 1)
-          files "work-$GITHUB_RUN_ID" "$((itotal / 10))" | docker build -q -t app:latest - || { state failed; exit 1; }
+          files "work-$GITHUB_RUN_ID" "$((itotal / 10))" | docker build --progress=plain -t app:latest - > "$RUNNER_TEMP/build.log" 2>&1 || { grep -i 'no space' "$RUNNER_TEMP/build.log" | sort | uniq -c | sort -rn | head -n 2 | sed 's/^/PR7696|build error|/'; state failed; exit 1; }
           docker run --rm app:latest true
       - &end
         name: State at the end
