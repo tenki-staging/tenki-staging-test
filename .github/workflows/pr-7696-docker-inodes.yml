@@ -69,7 +69,19 @@ jobs:
         run: |
           . "$RUNNER_TEMP/lib.sh"
           itotal=$(df --output=itotal /var/lib/docker | tail -n 1)
-          files "work-$GITHUB_RUN_ID" "$((itotal / 10))" | docker build --progress=plain -t app:latest - > "$RUNNER_TEMP/build.log" 2>&1 || { grep -i 'no space' "$RUNNER_TEMP/build.log" | sort | uniq -c | sort -rn | head -n 2 | sed 's/^/PR7696|build error|/'; state failed; exit 1; }
+          build() { files "work-$GITHUB_RUN_ID" "$((itotal / 10))" | docker build --progress=plain -t app:latest - > "$RUNNER_TEMP/build.log" 2>&1; }
+          if ! build; then
+            echo "PR7696|first build failed"
+            tail -n 12 "$RUNNER_TEMP/build.log" | cut -c1-400 | sed 's/^/PR7696|build log|/'
+            state failed
+            for wait in 2 5 10 20; do
+              sleep "$wait"
+              if build; then echo "PR7696|retry after ${wait}s more: ok"; state retry-ok; break; fi
+              echo "PR7696|retry after ${wait}s more: failed: $(grep -iE 'error' "$RUNNER_TEMP/build.log" | tail -n 1 | cut -c1-300)"
+            done
+            sudo journalctl -u docker --no-pager -n 60 -o short-precise | grep -vE 'image pulled|ignoring event' | tail -n 30 | cut -c1-400 | sed 's/^/PR7696|dockerd|/'
+            exit 1
+          fi
           docker run --rm app:latest true
       - &end
         name: State at the end
