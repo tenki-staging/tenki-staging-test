@@ -1,0 +1,129 @@
+# tenki.app#7696: the runner Docker cache is pruned by inodes, before the job and before it is saved.
+# Each job id is its own cache key. Phases: list (gets the jobs on the Docker cache list), seed and use (fill the
+# disks), work (what a customer's build does on a full disk).
+name: pr-7696 docker cache inodes
+
+run-name: pr-7696 ${{ inputs.phase }} / ${{ inputs.only }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        type: choice
+        options: [list, seed, use, work]
+        required: true
+      only:
+        description: Jobs to run
+        default: cache-full images-full space-heavy
+
+permissions: {}
+
+env:
+  PHASE: ${{ inputs.phase }}
+
+jobs:
+  # Inodes full of build cache, as in the incident.
+  cache-full:
+    if: contains(inputs.only, 'cache-full')
+    runs-on: tenki-staging-standard-small-2c-4g
+    timeout-minutes: 60
+    steps:
+      - &start
+        name: State at the start
+        run: |
+          cat > "$RUNNER_TEMP/lib.sh" <<'LIB'
+          state() {
+            read -r iused itotal used size < <(df -B1 --output=iused,itotal,used,size /var/lib/docker | tail -n 1)
+            echo "PR7696|$GITHUB_JOB|$PHASE|$1|at=$(date -u +%T.%3N)|src=$(findmnt -n -T /var/lib/docker -o SOURCE)|inodes=$iused/$itotal|inode_pct=$((iused * 100 / itotal))|space_pct=$((used * 100 / size))|images=$(docker image ls -q | sort -u | wc -l)"
+          }
+          # files <id> <count>: a Dockerfile whose one layer holds that many empty files
+          files() {
+            printf 'FROM busybox\nRUN mkdir -p /f/%s && cd /f/%s && for d in $(seq 1 %d); do mkdir $d && (cd $d && seq 1 10000 | xargs touch); done\n' "$1" "$1" "$(($2 / 10000))"
+          }
+          LIB
+          . "$RUNNER_TEMP/lib.sh"
+          state start
+          docker info --format 'PR7696|docker={{.ServerVersion}}|driver={{.Driver}}'
+          docker image ls --format 'PR7696|image|{{.Repository}}:{{.Tag}}|{{.Size}}'
+          echo "PR7696|prunes_still_running=$(pgrep -fc 'docker (builder|image|network) ' || true)"
+      - &list
+        name: Pull enough to join the Docker cache list
+        if: inputs.phase == 'list'
+        run: docker pull -q node:20
+      - name: Fill the disk with build cache
+        if: inputs.phase == 'seed'
+        run: |
+          . "$RUNNER_TEMP/lib.sh"
+          for i in $(seq 1 60); do
+            read -r iused itotal < <(df --output=iused,itotal /var/lib/docker | tail -n 1)
+            [ $((iused * 100 / itotal)) -ge 93 ] && break
+            left=$((itotal * 94 / 100 - iused)); n=$((left < 150000 ? left : 150000)); [ "$n" -lt 10000 ] && n=10000
+            files "seed-$GITHUB_RUN_ID-$i" "$n" | docker buildx build --progress=quiet --output type=cacheonly -
+          done
+          state seeded
+          docker system df
+      - name: Build an image that needs 10% of the inodes
+        if: inputs.phase == 'work'
+        run: |
+          . "$RUNNER_TEMP/lib.sh"
+          itotal=$(df --output=itotal /var/lib/docker | tail -n 1)
+          files "work-$GITHUB_RUN_ID" "$((itotal / 10))" | docker build -q -t app:latest - || { state failed; exit 1; }
+          docker run --rm app:latest true
+      - &end
+        name: State at the end
+        if: always()
+        run: |
+          . "$RUNNER_TEMP/lib.sh"
+          state end
+
+  # Inodes at about 78%, held by images. Only the engine's 70% watermark prunes this one; without it 80% applies.
+  images-full:
+    if: contains(inputs.only, 'images-full')
+    runs-on: tenki-staging-standard-small-2c-4g
+    timeout-minutes: 60
+    steps:
+      - *start
+      - *list
+      - name: Fill the disk with images
+        if: inputs.phase == 'seed'
+        run: |
+          . "$RUNNER_TEMP/lib.sh"
+          itotal=$(df --output=itotal /var/lib/docker | tail -n 1)
+          for i in $(seq 1 6); do
+            files "old-$i" "$((itotal * 127 / 1000))" | docker build -q -t "old:$i" -
+          done
+          state seeded
+      - name: Use one image only, so the others are older
+        if: inputs.phase == 'use'
+        run: |
+          printf 'FROM busybox\nRUN echo keep > /keep\n' | docker build -q -t keep:1 -
+          docker run --rm keep:1 cat /keep
+      - name: The image of the last job must still be there
+        if: inputs.phase == 'work'
+        run: |
+          docker image inspect keep:1 --format 'PR7696|keep={{.Id}}'
+          docker run --rm keep:1 cat /keep
+      - *end
+
+  # The job's own image takes more than 80% of the space. It must not be removed and rebuilt on every run.
+  space-heavy:
+    if: contains(inputs.only, 'space-heavy')
+    runs-on: tenki-staging-standard-small-2c-4g
+    timeout-minutes: 60
+    steps:
+      - *start
+      - *list
+      - name: Build an image larger than 80% of the disk
+        if: inputs.phase == 'seed'
+        run: |
+          . "$RUNNER_TEMP/lib.sh"
+          size=$(df -B1 --output=size /var/lib/docker | tail -n 1)
+          printf 'FROM debian:bookworm-slim\nRUN fallocate -l %d /blob\n' "$((size * 83 / 100))" | docker build -q -t own:1 -
+          docker run --rm own:1 true
+          state seeded
+      - name: The job's own image must still be there
+        if: inputs.phase == 'use' || inputs.phase == 'work'
+        run: |
+          docker image inspect own:1 --format 'PR7696|own={{.Id}}|{{.Size}}'
+          docker run --rm own:1 true
+      - *end
