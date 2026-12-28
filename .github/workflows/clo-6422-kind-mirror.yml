@@ -39,7 +39,7 @@ jobs:
         run: |
           cat > "$RUNNER_TEMP/lib.sh" <<'LIB'
           out() { echo "CLO6422|$SCENARIO|$*"; }
-          mirror() { sed -n 's/^\[host\."http:\/\/\(.*\)"\]$/\1/p' "$CERTS/docker.io/hosts.toml" 2>/dev/null; }
+          mirror() { sed -n 's/^\[host\."http:\/\/\(.*\)"\]$/\1/p' "$CERTS/docker.io/hosts.toml" 2>/dev/null || true; }
           hide() { local m; m=$(mirror); if [ -n "$m" ]; then sed -e "s/${m//./\\.}/MIRROR/g" -e "s/${m%%:*}/MIRROR/g"; else cat; fi; }
           LIB
           . "$RUNNER_TEMP/lib.sh"
