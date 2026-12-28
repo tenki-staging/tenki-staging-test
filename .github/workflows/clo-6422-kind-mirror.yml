@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [docs, multi-node, old-node, trace, conflict, local-registry, no-folder]
+        scenario: [docs, multi-node, old-node, trace, conflict, local-registry, no-folder, refused, dropped, ip-form, cleared]
     name: ${{ matrix.scenario }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 20
@@ -59,6 +59,14 @@ jobs:
         run: |
           . "$RUNNER_TEMP/lib.sh"
           [ "$SCENARIO" = no-folder ] || [ -d "$CERTS" ] || { mkdir -p "$CERTS"; out "made the empty folder, as the docs say for other machines"; }
+          case "$SCENARIO" in
+            ip-form) # Production nodes write the mirror's IP; staging writes its name.
+              m=$(mirror); ip=$(getent ahostsv4 "${m%%:*}" | awk 'NR==1{print $1}')
+              sed -i "s/${m//./\\.}/$ip:${m##*:}/" "$CERTS/docker.io/hosts.toml"
+              out "hosts.toml now has an IP: $(mirror | grep -cE '^[0-9.]+:[0-9]+$')" ;;
+            cleared) # A job step that clears /tmp, without sudo.
+              rm -rf /tmp/luxor && out "removed /tmp/luxor as $(id -un)" ;;
+          esac
           # The config in the docs, unchanged.
           cat > kind.yaml <<'YAML'
           kind: Cluster
@@ -83,7 +91,7 @@ jobs:
               printf '%s\n' '  - role: worker' '    extraMounts:' '      - hostPath: /tmp/luxor/containerd/certs.d' '        containerPath: /etc/containerd/certs.d' >> kind.yaml
               args+=(--name demo) ;;
             old-node) args+=(--image kindest/node:v1.27.16) ;;
-            trace) sed -i 's/^nodes:/  - |-\n    [debug]\n      level = "debug"\nnodes:/' kind.yaml ;;
+            trace|refused|dropped|ip-form|cleared) sed -i 's/^nodes:/  - |-\n    [debug]\n      level = "debug"\nnodes:/' kind.yaml ;;
             conflict)
               sed -i 's/^nodes:/  - |-\n    [plugins."io.containerd.grpc.v1.cri".registry.mirrors."docker.io"]\n      endpoint = ["https:\/\/registry-1.docker.io"]\nnodes:/' kind.yaml
               args+=(--retain) ;;
@@ -118,6 +126,11 @@ jobs:
         if: env.SKIP != 'true' && matrix.scenario != 'conflict'
         run: |
           . "$RUNNER_TEMP/lib.sh"
+          # Break the mirror for this VM's containers only.
+          case "$SCENARIO" in
+            refused) sudo iptables -I DOCKER-USER -p tcp --dport 6990 -j REJECT --reject-with tcp-reset ;;
+            dropped) sudo iptables -I DOCKER-USER -p tcp --dport 6990 -j DROP ;;
+          esac
           for n in $(kind get nodes --name "$NAME"); do
             s=$(date +%s%3N); rc=0
             docker exec "$n" crictl pull "$IMAGE" > pull.log 2>&1 || rc=$?
@@ -129,7 +142,7 @@ jobs:
           out "$(kubectl get events | grep -o 'Successfully pulled image.*' | head -1 | cut -c1-160)"
 
       - name: Which server answered
-        if: env.SKIP != 'true' && matrix.scenario == 'trace'
+        if: env.SKIP != 'true' && contains('trace refused dropped ip-form cleared', matrix.scenario)
         run: |
           . "$RUNNER_TEMP/lib.sh"
           docker exec kind-control-plane journalctl -u containerd --no-pager > containerd.log
@@ -151,3 +164,45 @@ jobs:
           rc=0; docker exec kind-control-plane crictl pull localhost:5001/app:1 || rc=$?
           out "local registry pull rc=$rc"
           exit $rc
+
+  # kind started from a job that itself runs in a container: the mount path is resolved on the VM.
+  container-job:
+    if: contains(inputs.only, 'container-job')
+    runs-on: ${{ inputs.runner }}
+    container: docker:28-cli
+    timeout-minutes: 15
+    steps:
+      - run: |
+          wget -qO /usr/local/bin/kind https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64 && chmod +x /usr/local/bin/kind
+          cat > kind.yaml <<'YAML'
+          kind: Cluster
+          apiVersion: kind.x-k8s.io/v1alpha4
+          containerdConfigPatches:
+            - |-
+              [plugins."io.containerd.grpc.v1.cri".registry]
+                config_path = "/etc/containerd/certs.d"
+          nodes:
+            - role: control-plane
+              extraMounts:
+                - hostPath: /tmp/luxor/containerd/certs.d
+                  containerPath: /etc/containerd/certs.d
+          YAML
+          kind create cluster --config kind.yaml --wait 180s
+          echo "CLO6422|container-job|mirror lines in the node: $(docker exec kind-control-plane grep -c '^.host."http://' /etc/containerd/certs.d/docker.io/hosts.toml)"
+          docker exec kind-control-plane crictl pull docker.io/library/nginx:1.29-alpine > /dev/null
+          echo "CLO6422|container-job|pull ok"
+
+  # The same change renames a helper BuildKit uses, so check that Docker and BuildKit still use the mirror.
+  docker-buildkit:
+    if: contains(inputs.only, 'docker-buildkit')
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 15
+    steps:
+      - run: |
+          k=$(sed -n 's/^\[host\."http:\/\/\(.*\)"\]$/\1/p' /tmp/luxor/containerd/certs.d/docker.io/hosts.toml)
+          b=$(sed -n 's/^  mirrors = \["\(.*\)"\]$/\1/p' /etc/buildkit/buildkitd.toml)
+          echo "CLO6422|docker-buildkit|kind and BuildKit use the same mirror: $([ -n "$k" ] && [ "$k" = "$b" ] && echo yes || echo no)"
+          echo "CLO6422|docker-buildkit|dockerd mirrors: $(docker info --format '{{len .RegistryConfig.Mirrors}}')"
+          docker pull -q busybox:1.37 > /dev/null && echo "CLO6422|docker-buildkit|docker pull ok"
+          docker buildx create --use --name t --driver docker-container --buildkitd-config /etc/buildkit/buildkitd.toml > /dev/null
+          printf 'FROM busybox:1.36\nRUN echo ok\n' | docker buildx build -q - && echo "CLO6422|docker-buildkit|buildx build ok"
