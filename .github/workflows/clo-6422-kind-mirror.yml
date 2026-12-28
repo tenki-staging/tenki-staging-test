@@ -1,0 +1,151 @@
+# tenki.app#7681 / tenki.cloud#887: kind clusters pull Docker Hub images through the runner's mirror.
+# Runs the documented kind config on a Luxor runner, or on ubuntu-latest where no mirror exists.
+# This repository is public, so the mirror's address is replaced with MIRROR in every line printed.
+name: clo-6422 kind mirror
+
+run-name: clo-6422 ${{ inputs.runner }} / ${{ inputs.only }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: runs-on label
+        default: tenki-staging-standard-large-8c-16g
+      only:
+        description: Scenarios to run
+        default: docs multi-node old-node trace
+
+permissions: {}
+
+env:
+  CERTS: /tmp/luxor/containerd/certs.d
+  IMAGE: docker.io/library/nginx:1.29-alpine
+
+jobs:
+  kind:
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [docs, multi-node, old-node, trace, conflict, local-registry, no-folder]
+    name: ${{ matrix.scenario }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 20
+    env:
+      SCENARIO: ${{ matrix.scenario }}
+      SKIP: ${{ !contains(inputs.only, matrix.scenario) }}
+    steps:
+      - name: State before the job does anything
+        if: env.SKIP != 'true'
+        run: |
+          cat > "$RUNNER_TEMP/lib.sh" <<'LIB'
+          out() { echo "CLO6422|$SCENARIO|$*"; }
+          mirror() { sed -n 's/^\[host\."http:\/\/\(.*\)"\]$/\1/p' "$CERTS/docker.io/hosts.toml" 2>/dev/null; }
+          hide() { local m; m=$(mirror); if [ -n "$m" ]; then sed -e "s/${m//./\\.}/MIRROR/g" -e "s/${m%%:*}/MIRROR/g"; else cat; fi; }
+          LIB
+          . "$RUNNER_TEMP/lib.sh"
+          out "user=$(id -un) kind=$(kind version | cut -d' ' -f2) docker=$(docker version -f '{{.Server.Version}}')"
+          if [ -f "$CERTS/docker.io/hosts.toml" ]; then
+            find /tmp/luxor -printf '%M %u:%g %p\n' | while read -r l; do out "file $l"; done
+            hide < "$CERTS/docker.io/hosts.toml" | while IFS= read -r l; do out "toml $l"; done
+            m=$(mirror)
+            case "$m" in [0-9]*.[0-9]*.[0-9]*.[0-9]*:*) out "mirror_is=ip" ;; *) out "mirror_is=name" ;; esac
+            out "mirror_from_vm=$(curl -s -m 10 -o /dev/null -w '%{http_code}' "http://$m/v2/" || true)"
+          else
+            out "no hosts.toml"
+          fi
+
+      - name: Create the cluster
+        if: env.SKIP != 'true'
+        run: |
+          . "$RUNNER_TEMP/lib.sh"
+          [ "$SCENARIO" = no-folder ] || [ -d "$CERTS" ] || { mkdir -p "$CERTS"; out "made the empty folder, as the docs say for other machines"; }
+          # The config in the docs, unchanged.
+          cat > kind.yaml <<'YAML'
+          kind: Cluster
+          apiVersion: kind.x-k8s.io/v1alpha4
+          # 1. Let the nodes read registry settings from /etc/containerd/certs.d
+          containerdConfigPatches:
+            - |-
+              [plugins."io.containerd.grpc.v1.cri".registry]
+                config_path = "/etc/containerd/certs.d"
+          nodes:
+            - role: control-plane
+              # 2. Mount the runner's mirror settings there (repeat for every node)
+              extraMounts:
+                - hostPath: /tmp/luxor/containerd/certs.d
+                  containerPath: /etc/containerd/certs.d
+          YAML
+          args=(--config kind.yaml --wait 180s)
+          name=kind
+          case "$SCENARIO" in
+            multi-node)
+              name=demo
+              printf '%s\n' '  - role: worker' '    extraMounts:' '      - hostPath: /tmp/luxor/containerd/certs.d' '        containerPath: /etc/containerd/certs.d' >> kind.yaml
+              args+=(--name demo) ;;
+            old-node) args+=(--image kindest/node:v1.27.16) ;;
+            trace) sed -i 's/^nodes:/  - |-\n    [debug]\n      level = "debug"\nnodes:/' kind.yaml ;;
+            conflict)
+              sed -i 's/^nodes:/  - |-\n    [plugins."io.containerd.grpc.v1.cri".registry.mirrors."docker.io"]\n      endpoint = ["https:\/\/registry-1.docker.io"]\nnodes:/' kind.yaml
+              args+=(--retain) ;;
+          esac
+          echo "NAME=$name" >> "$GITHUB_ENV"
+          s=$(date +%s); rc=0
+          kind create cluster "${args[@]}" || rc=$?
+          out "create_rc=$rc seconds=$(($(date +%s) - s))"
+          for n in $(kind get nodes --name "$name"); do out "node $n $(docker exec "$n" containerd --version | cut -d' ' -f3)"; done
+          if [ "$SCENARIO" = conflict ]; then
+            docker exec kind-control-plane journalctl -u containerd --no-pager | grep -iE 'mirrors|config_path|invalid|failed to load' | cut -c1-260 | sort -u | head -5 | while IFS= read -r l; do out "log $l"; done
+            [ "$rc" != 0 ] && exit 0
+            out "FAIL the cluster started with both settings"; exit 1
+          fi
+          exit $rc
+
+      - name: Check the mount, as documented
+        if: env.SKIP != 'true' && matrix.scenario != 'conflict'
+        run: |
+          . "$RUNNER_TEMP/lib.sh"
+          kind get clusters | while read -r c; do out "cluster $c"; done
+          for n in $(kind get nodes --name "$NAME"); do
+            if docker exec "$n" cat /etc/containerd/certs.d/docker.io/hosts.toml > node.toml 2>/dev/null; then
+              out "in $n: $(grep -c '^\[host\."http://' node.toml) mirror line, same as runner: $(cmp -s node.toml "$CERTS/docker.io/hosts.toml" && echo yes || echo no)"
+              out "mirror_from_$n=$(docker exec "$n" curl -s -m 10 -o /dev/null -w '%{http_code}' "http://$(mirror)/v2/" || true)"
+            else
+              out "in $n: no hosts.toml"
+            fi
+          done
+
+      - name: Pull from Docker Hub in every node, then run a pod
+        if: env.SKIP != 'true' && matrix.scenario != 'conflict'
+        run: |
+          . "$RUNNER_TEMP/lib.sh"
+          for n in $(kind get nodes --name "$NAME"); do
+            s=$(date +%s%3N); rc=0
+            docker exec "$n" crictl pull "$IMAGE" > pull.log 2>&1 || rc=$?
+            out "pull in $n rc=$rc ms=$(($(date +%s%3N) - s)) $(hide < pull.log | tail -1 | cut -c1-200)"
+            [ "$rc" = 0 ] || exit 1
+          done
+          kubectl create deployment web --image=nginx:1.28-alpine
+          kubectl wait --for=condition=Available deployment/web --timeout=180s
+          out "$(kubectl get events | grep -o 'Successfully pulled image.*' | head -1 | cut -c1-160)"
+
+      - name: Which server answered
+        if: env.SKIP != 'true' && matrix.scenario == 'trace'
+        run: |
+          . "$RUNNER_TEMP/lib.sh"
+          docker exec kind-control-plane journalctl -u containerd --no-pager > containerd.log
+          grep -oE 'url="?https?://[^/ ]+' containerd.log | hide | sed 's/url="\?//' | sort | uniq -c | while read -r l; do out "requests $l"; done
+          grep -iE 'trying next host|fallback|connection refused' containerd.log | hide | grep -oE 'msg="[^"]*"|error="[^"]*' | cut -c1-200 | sort | uniq -c | head -6 | while IFS= read -r l; do out "note $l"; done
+
+      - name: Local registry, as in kind's guide
+        if: env.SKIP != 'true' && matrix.scenario == 'local-registry'
+        run: |
+          . "$RUNNER_TEMP/lib.sh"
+          docker run -d --restart=always -p 127.0.0.1:5001:5000 --network bridge --name kind-registry registry:3
+          docker exec kind-control-plane mkdir -p /etc/containerd/certs.d/localhost:5001
+          echo '[host."http://kind-registry:5000"]' | docker exec -i kind-control-plane cp /dev/stdin /etc/containerd/certs.d/localhost:5001/hosts.toml
+          docker network connect kind kind-registry
+          docker pull -q busybox:1.37 && docker tag busybox:1.37 localhost:5001/app:1
+          docker push -q localhost:5001/app:1
+          rc=0; docker exec kind-control-plane crictl pull localhost:5001/app:1 || rc=$?
+          out "local registry pull rc=$rc"
+          exit $rc
