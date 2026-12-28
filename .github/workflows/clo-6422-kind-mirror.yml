@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [docs, multi-node, old-node, trace, conflict, local-registry, no-folder, refused, dropped, ip-form, cleared]
+        scenario: [docs, multi-node, old-node, trace, conflict, local-registry, no-folder, refused, dropped, ip-form, cleared, short-dial, short-dial-old]
     name: ${{ matrix.scenario }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 20
@@ -64,6 +64,8 @@ jobs:
               m=$(mirror); ip=$(getent ahostsv4 "${m%%:*}" | awk 'NR==1{print $1}')
               sed -i "s/${m//./\\.}/$ip:${m##*:}/" "$CERTS/docker.io/hosts.toml"
               out "hosts.toml now has an IP: $(mirror | grep -cE '^[0-9.]+:[0-9]+$')" ;;
+            short-dial*) # Same file with a cap on the connection attempt; containerd 2.1 and later read it.
+              echo '  dial_timeout = "3s"' >> "$CERTS/docker.io/hosts.toml"; out "added dial_timeout" ;;
             cleared) # A job step that clears /tmp, without sudo.
               rm -rf /tmp/luxor && out "removed /tmp/luxor as $(id -un)" ;;
           esac
@@ -91,11 +93,12 @@ jobs:
               printf '%s\n' '  - role: worker' '    extraMounts:' '      - hostPath: /tmp/luxor/containerd/certs.d' '        containerPath: /etc/containerd/certs.d' >> kind.yaml
               args+=(--name demo) ;;
             old-node) args+=(--image kindest/node:v1.27.16) ;;
-            trace|refused|dropped|ip-form|cleared) sed -i 's/^nodes:/  - |-\n    [debug]\n      level = "debug"\nnodes:/' kind.yaml ;;
+            trace|refused|dropped|ip-form|cleared|short-dial*) sed -i 's/^nodes:/  - |-\n    [debug]\n      level = "debug"\nnodes:/' kind.yaml ;;
             conflict)
               sed -i 's/^nodes:/  - |-\n    [plugins."io.containerd.grpc.v1.cri".registry.mirrors."docker.io"]\n      endpoint = ["https:\/\/registry-1.docker.io"]\nnodes:/' kind.yaml
               args+=(--retain) ;;
           esac
+          [ "$SCENARIO" = short-dial-old ] && args+=(--image kindest/node:v1.27.16)
           echo "NAME=$name" >> "$GITHUB_ENV"
           s=$(date +%s); rc=0
           kind create cluster "${args[@]}" || rc=$?
@@ -129,7 +132,7 @@ jobs:
           # Break the mirror for this VM's containers only.
           case "$SCENARIO" in
             refused) sudo iptables -I DOCKER-USER -p tcp --dport 6990 -j REJECT --reject-with tcp-reset ;;
-            dropped) sudo iptables -I DOCKER-USER -p tcp --dport 6990 -j DROP ;;
+            dropped|short-dial*) sudo iptables -I DOCKER-USER -p tcp --dport 6990 -j DROP ;;
           esac
           for n in $(kind get nodes --name "$NAME"); do
             s=$(date +%s%3N); rc=0
@@ -142,7 +145,7 @@ jobs:
           out "$(kubectl get events | grep -o 'Successfully pulled image.*' | head -1 | cut -c1-160)"
 
       - name: Which server answered
-        if: env.SKIP != 'true' && contains('trace refused dropped ip-form cleared', matrix.scenario)
+        if: env.SKIP != 'true' && contains('trace refused dropped ip-form cleared short-dial short-dial-old', matrix.scenario)
         run: |
           . "$RUNNER_TEMP/lib.sh"
           docker exec kind-control-plane journalctl -u containerd --no-pager > containerd.log
