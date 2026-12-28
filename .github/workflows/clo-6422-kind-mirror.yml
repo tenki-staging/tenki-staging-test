@@ -133,8 +133,11 @@ jobs:
         run: |
           . "$RUNNER_TEMP/lib.sh"
           docker exec kind-control-plane journalctl -u containerd --no-pager > containerd.log
-          grep -oE 'url="?https?://[^/ ]+' containerd.log | hide | sed 's/url="\?//' | sort | uniq -c | while read -r l; do out "requests $l"; done
-          grep -iE 'trying next host|fallback|connection refused' containerd.log | hide | grep -oE 'msg="[^"]*"|error="[^"]*' | cut -c1-200 | sort | uniq -c | head -6 | while IFS= read -r l; do out "note $l"; done
+          out "log lines: $(wc -l < containerd.log), debug: $(grep -c 'level=debug' containerd.log || true)"
+          # One line per upstream request; the server is in host= or url= depending on the version.
+          grep -E 'level=debug' containerd.log | grep -oE '(host|url)="?(https?://)?[A-Za-z0-9.:-]+' | hide | sed -E 's/"//g' | sort | uniq -c | while read -r l; do out "requests $l"; done
+          grep -iE 'level=debug.*(nginx|resolv|fetch)' containerd.log | hide | sed 's/.*level=debug //' | cut -c1-220 | sort -u | head -12 | while IFS= read -r l; do out "sample $l"; done
+          grep -iE 'trying next host|connection refused' containerd.log | hide | sed 's/.*level=[a-z]* //' | cut -c1-240 | sort | uniq -c | head -6 | while IFS= read -r l; do out "note $l"; done
 
       - name: Local registry, as in kind's guide
         if: env.SKIP != 'true' && matrix.scenario == 'local-registry'
