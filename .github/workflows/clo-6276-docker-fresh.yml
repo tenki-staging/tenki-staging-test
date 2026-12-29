@@ -1,0 +1,18 @@
+# CLO-6276: with the parallel-save limit full, a Docker cache key that has no version yet is not mounted.
+name: clo-6276 docker fresh
+
+on:
+  workflow_dispatch:
+
+jobs:
+  fresh:
+    runs-on: tenki-staging-standard-small-2c-4g
+    timeout-minutes: 10
+    steps:
+      - name: Inspect the Docker root and pull
+        run: |
+          echo "CLO6276|role=docker-fresh|runner=$RUNNER_NAME|start=$(date -u +%FT%T.%3NZ)"
+          findmnt -T /var/lib/docker -o TARGET,SOURCE,FSTYPE || true
+          echo "CLO6276|role=docker-fresh|docker_root=$(docker info --format '{{.DockerRootDir}}')"
+          docker pull alpine:3.20
+          echo "CLO6276|role=docker-fresh|runner=$RUNNER_NAME|end=$(date -u +%FT%T.%3NZ)"
