@@ -1,4 +1,5 @@
 # CLO-6276: with the parallel-save limit full, a Docker cache key that has no version yet is not mounted.
+# node:20 is over the 500 MiB a job must add before the Docker cache is offered to it.
 name: clo-6276 docker fresh
 
 on:
@@ -14,5 +15,6 @@ jobs:
           echo "CLO6276|role=docker-fresh|runner=$RUNNER_NAME|start=$(date -u +%FT%T.%3NZ)"
           findmnt -T /var/lib/docker -o TARGET,SOURCE,FSTYPE || true
           echo "CLO6276|role=docker-fresh|docker_root=$(docker info --format '{{.DockerRootDir}}')"
-          docker pull alpine:3.20
+          docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}'
+          docker pull -q node:20
           echo "CLO6276|role=docker-fresh|runner=$RUNNER_NAME|end=$(date -u +%FT%T.%3NZ)"
