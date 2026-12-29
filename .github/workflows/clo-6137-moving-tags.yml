@@ -77,6 +77,8 @@ jobs:
           echo "RESULT|compose edge|want=$V|got=$got"
           printf 'FROM %s/app:base\nRUN cp /v /built\n' "$R" | docker build -q -t built:1 - >/dev/null
           echo "RESULT|build FROM base|want=$V|got=$(docker run --rm built:1 cat /built)"
+          # docker build leaves no tag for its base image, so run it once for the next job to find it.
+          docker run --rm "$R/app:base" true
           docker run --rm "$R/app:1" cat /v >/dev/null 2>&1
           docker stop reg >/dev/null
           echo "RESULT|run 1, registry down|got=$(docker run --rm "$R/app:1" cat /v 2>&1 | tail -1)"
