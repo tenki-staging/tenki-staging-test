@@ -1,0 +1,131 @@
+# CLO-6396: a sticky disk save refused because the engine's slot is busy must be retried in seconds, not after five minutes.
+# Four jobs mount three disks each and end at the same second, so twelve saves compete for the four engine replicas' slots.
+# From round 4 on, each save also retires an old version, so removing old versions competes for the same slots.
+# The check jobs mount the same disks about two minutes later and report whether they already hold this round's data.
+name: clo-6396 late saves
+
+run-name: clo-6396 ${{ inputs.prefix }} round ${{ inputs.round }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      prefix:
+        description: Key prefix, one per engine version under test, such as main1 or pr1
+        required: true
+      round:
+        description: Round number, starting at 1
+        required: true
+
+jobs:
+  clock:
+    runs-on: tenki-staging-standard-small-2c-4g
+    timeout-minutes: 5
+    outputs:
+      end: ${{ steps.clock.outputs.end }}
+    steps:
+      - id: clock
+        run: echo "end=$(( $(date +%s) + 120 ))" >> "$GITHUB_OUTPUT"
+
+  save:
+    name: save ${{ matrix.job }}
+    needs: clock
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [1, 2, 3, 4]
+    runs-on: tenki-staging-standard-small-2c-4g
+    timeout-minutes: 10
+    steps:
+      - name: Mount a
+        uses: LuxorLabs/stickydisk@v1
+        with:
+          key: clo6396-${{ inputs.prefix }}-${{ matrix.job }}a
+          path: ~/.cache/clo6396/a
+          size: 1GiB
+          fail-on-error: true
+      - name: Mount b
+        uses: LuxorLabs/stickydisk@v1
+        with:
+          key: clo6396-${{ inputs.prefix }}-${{ matrix.job }}b
+          path: ~/.cache/clo6396/b
+          size: 1GiB
+          fail-on-error: true
+      - name: Mount c
+        uses: LuxorLabs/stickydisk@v1
+        with:
+          key: clo6396-${{ inputs.prefix }}-${{ matrix.job }}c
+          path: ~/.cache/clo6396/c
+          size: 1GiB
+          fail-on-error: true
+      - name: Write this round's data
+        env:
+          ROUND: ${{ inputs.round }}
+        run: |
+          for disk in a b c; do
+            cd "$HOME/.cache/clo6396/$disk"
+            [ -f base.bin ] || dd if=/dev/urandom of=base.bin bs=1M count=256 status=none
+            dd if=/dev/urandom of=round.bin bs=1M count=16 status=none
+            echo "$ROUND" > round.txt
+          done
+          sync
+      - name: End together with the other jobs
+        env:
+          END: ${{ needs.clock.outputs.end }}
+        run: |
+          left=$(( END - $(date +%s) ))
+          echo "CLO6396|save|job=${{ matrix.job }}|seconds_left=$left|runner=$RUNNER_NAME"
+          # A job that is already late would not compete with the others, so fail and make the round void.
+          test "$left" -gt 0
+          sleep "$left"
+
+  check:
+    name: check ${{ matrix.job }}
+    needs: save
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [1, 2, 3, 4]
+    runs-on: tenki-staging-standard-small-2c-4g
+    timeout-minutes: 10
+    steps:
+      - name: Give the saves about two minutes
+        run: sleep 90
+      - name: Mount a
+        id: a
+        uses: LuxorLabs/stickydisk@v1
+        with:
+          key: clo6396-${{ inputs.prefix }}-${{ matrix.job }}a
+          path: ~/.cache/clo6396/a
+          size: 1GiB
+          commit: never
+      - name: Mount b
+        id: b
+        uses: LuxorLabs/stickydisk@v1
+        with:
+          key: clo6396-${{ inputs.prefix }}-${{ matrix.job }}b
+          path: ~/.cache/clo6396/b
+          size: 1GiB
+          commit: never
+      - name: Mount c
+        id: c
+        uses: LuxorLabs/stickydisk@v1
+        with:
+          key: clo6396-${{ inputs.prefix }}-${{ matrix.job }}c
+          path: ~/.cache/clo6396/c
+          size: 1GiB
+          commit: never
+      - name: Report whether each disk holds this round's data
+        env:
+          PREFIX: ${{ inputs.prefix }}
+          ROUND: ${{ inputs.round }}
+          JOB: ${{ matrix.job }}
+          A: ${{ steps.a.outputs.source }}/${{ steps.a.outputs.generation }}
+          B: ${{ steps.b.outputs.source }}/${{ steps.b.outputs.generation }}
+          C: ${{ steps.c.outputs.source }}/${{ steps.c.outputs.generation }}
+        run: |
+          report() {
+            seen=$(cat "$HOME/.cache/clo6396/$1/round.txt" 2>/dev/null || echo none)
+            fresh=no; [ "$seen" = "$ROUND" ] && fresh=yes
+            echo "CLO6396|check|key=clo6396-$PREFIX-$JOB$1|mount=$2|seen=$seen|want=$ROUND|fresh=$fresh|at=$(date -u +%FT%TZ)"
+          }
+          report a "$A"; report b "$B"; report c "$C"
