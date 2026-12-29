@@ -38,6 +38,8 @@ jobs:
           echo "CLO6276|role=publisher|leg=${{ matrix.leg }}|key=clo-6276-p${{ matrix.leg }}|source=$SOURCE|generation=$GENERATION|mount_state=$MOUNT_STATE|runner=$RUNNER_NAME|before_mount=$T0|start=$(date -u +%FT%T.%3NZ)"
           findmnt -T ~/.cache/clo6276 -o TARGET,SOURCE,FSTYPE
           echo "--- action summary"; cat "$RUNNER_TEMP"/_runner_file_commands/step_summary_* 2>/dev/null || echo "(no summary file)"
+          echo "CLO6276|role=${{ github.job }}|leg=${{ matrix.leg }}|docker_mount=$(findmnt -n -T /var/lib/docker -o TARGET,SOURCE,FSTYPE 2>/dev/null | tr -s " " ","|| echo none)|docker_root=$(docker info --format "{{.DockerRootDir}}" 2>/dev/null || echo unknown)"
+          findmnt -T /var/lib/docker -o TARGET,SOURCE,FSTYPE || true
           cat ~/.cache/clo6276/runs.txt 2>/dev/null || echo "(empty)"
           echo "${{ github.run_id }} leg=${{ matrix.leg }} $(date -u +%FT%TZ)" >> ~/.cache/clo6276/runs.txt
           sleep ${{ inputs.hold_seconds }}
@@ -73,5 +75,7 @@ jobs:
           echo "CLO6276|role=reader|leg=${{ matrix.leg }}|key=clo-6276-read|source=$SOURCE|generation=$GENERATION|mount_state=$MOUNT_STATE|runner=$RUNNER_NAME|before_mount=$T0|start=$(date -u +%FT%T.%3NZ)"
           findmnt -T ~/.cache/clo6276r -o TARGET,SOURCE,FSTYPE
           echo "--- action summary"; cat "$RUNNER_TEMP"/_runner_file_commands/step_summary_* 2>/dev/null || echo "(no summary file)"
+          echo "CLO6276|role=${{ github.job }}|leg=${{ matrix.leg }}|docker_mount=$(findmnt -n -T /var/lib/docker -o TARGET,SOURCE,FSTYPE 2>/dev/null | tr -s " " ","|| echo none)|docker_root=$(docker info --format "{{.DockerRootDir}}" 2>/dev/null || echo unknown)"
+          findmnt -T /var/lib/docker -o TARGET,SOURCE,FSTYPE || true
           sleep ${{ inputs.hold_seconds }}
           echo "CLO6276|role=reader|leg=${{ matrix.leg }}|runner=$RUNNER_NAME|end=$(date -u +%FT%T.%3NZ)"
