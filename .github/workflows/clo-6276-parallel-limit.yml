@@ -1,0 +1,75 @@
+# CLO-6276: publishers above the workspace's parallel-save limit still mount but must not save; readers never count.
+name: clo-6276 parallel limit
+
+on:
+  workflow_dispatch:
+    inputs:
+      hold_seconds:
+        default: "240"
+
+jobs:
+  publisher:
+    name: publisher ${{ matrix.leg }}
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [1, 2, 3, 4]
+    runs-on: tenki-staging-standard-small-2c-4g
+    timeout-minutes: 20
+    steps:
+      - name: Before mount
+        run: echo "T0=$(date -u +%FT%T.%3NZ)" >> "$GITHUB_ENV"
+
+      - name: Mount
+        id: disk
+        uses: LuxorLabs/stickydisk@v1
+        with:
+          key: clo-6276-p${{ matrix.leg }}
+          path: ~/.cache/clo6276
+          commit: auto
+          fail-on-error: true
+
+      - name: Write and hold the disk
+        env:
+          SOURCE: ${{ steps.disk.outputs.source }}
+          GENERATION: ${{ steps.disk.outputs.generation }}
+          MOUNT_STATE: ${{ steps.disk.outputs.mount-state }}
+        run: |
+          echo "CLO6276|role=publisher|leg=${{ matrix.leg }}|key=clo-6276-p${{ matrix.leg }}|source=$SOURCE|generation=$GENERATION|mount_state=$MOUNT_STATE|runner=$RUNNER_NAME|before_mount=$T0|start=$(date -u +%FT%T.%3NZ)"
+          findmnt -T ~/.cache/clo6276 -o TARGET,SOURCE,FSTYPE
+          cat ~/.cache/clo6276/runs.txt 2>/dev/null || echo "(empty)"
+          echo "${{ github.run_id }} leg=${{ matrix.leg }} $(date -u +%FT%TZ)" >> ~/.cache/clo6276/runs.txt
+          sleep ${{ inputs.hold_seconds }}
+          echo "CLO6276|role=publisher|leg=${{ matrix.leg }}|runner=$RUNNER_NAME|end=$(date -u +%FT%T.%3NZ)"
+
+  reader:
+    name: reader ${{ matrix.leg }}
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [1, 2]
+    runs-on: tenki-staging-standard-small-2c-4g
+    timeout-minutes: 20
+    steps:
+      - name: Before mount
+        run: echo "T0=$(date -u +%FT%T.%3NZ)" >> "$GITHUB_ENV"
+
+      - name: Mount
+        id: disk
+        uses: LuxorLabs/stickydisk@v1
+        with:
+          key: clo-6276-read
+          path: ~/.cache/clo6276r
+          commit: never
+          fail-on-error: true
+
+      - name: Hold the disk
+        env:
+          SOURCE: ${{ steps.disk.outputs.source }}
+          GENERATION: ${{ steps.disk.outputs.generation }}
+          MOUNT_STATE: ${{ steps.disk.outputs.mount-state }}
+        run: |
+          echo "CLO6276|role=reader|leg=${{ matrix.leg }}|key=clo-6276-read|source=$SOURCE|generation=$GENERATION|mount_state=$MOUNT_STATE|runner=$RUNNER_NAME|before_mount=$T0|start=$(date -u +%FT%T.%3NZ)"
+          findmnt -T ~/.cache/clo6276r -o TARGET,SOURCE,FSTYPE
+          sleep ${{ inputs.hold_seconds }}
+          echo "CLO6276|role=reader|leg=${{ matrix.leg }}|runner=$RUNNER_NAME|end=$(date -u +%FT%T.%3NZ)"
