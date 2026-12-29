@@ -1,0 +1,103 @@
+# tenki.app#7826: a cached image tag without a digit is checked against the registry again.
+# Each job id is its own cache key. "tags" publishes <version> to a registry inside the job, then uses the tags the
+# way a job would. "broken" can leave a damaged tag record on its own cache.
+# Result lines start with RESULT|.
+name: docker cache moving tags
+
+run-name: moving tags ${{ inputs.job }} ${{ inputs.version }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      job:
+        type: choice
+        options: [tags, broken]
+        required: true
+      version:
+        description: What this run publishes before it uses the tags
+        default: v1
+      corrupt:
+        description: broken only, damage the tag record at the end of the job
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  tags:
+    if: inputs.job == 'tags'
+    runs-on: tenki-staging-standard-small-2c-4g
+    timeout-minutes: 10
+    env:
+      V: ${{ inputs.version }}
+      R: localhost:5000
+    steps:
+      - name: State at the start
+        run: |
+          set +e
+          echo "RESULT|disk|$(findmnt -n -T /var/lib/docker -o SOURCE,FSTYPE | tr -s ' ' ',')"
+          for t in latest edge base 1; do
+            docker image inspect "$R/app:$t" >/dev/null 2>&1 && s=present || s=absent
+            echo "RESULT|start tag|$t|$s"
+          done
+          docker image ls --digests
+          exit 0
+      - name: Publish the version
+        run: |
+          set +e
+          # Enough image data for the job to join the Docker cache list.
+          docker pull -q node:20
+          docker run -d --name reg --network host registry:2
+          until curl -sf "$R/v2/" >/dev/null; do sleep 0.2; done
+          # A builder of its own leaves dockerd's tags alone.
+          docker buildx create --name pub --driver docker-container --driver-opt network=host
+          mkdir -p "$RUNNER_TEMP/app" && cd "$RUNNER_TEMP/app"
+          # The same bytes and times every run, so only the version layer differs between versions.
+          openssl enc -aes-128-ctr -nosalt -pass pass:probe -in /dev/zero 2>/dev/null | head -c 60000000 > big
+          echo "$V" > v
+          chmod 644 big v
+          touch -d @0 big v
+          printf 'FROM busybox:1.37\nCOPY big /big\nCOPY v /v\n' > Dockerfile
+          SOURCE_DATE_EPOCH=0 docker buildx build --builder pub --provenance=false --push \
+            -t "$R/app:latest" -t "$R/app:edge" -t "$R/app:base" -t "$R/app:1" .
+          echo "RESULT|published|$V|exit=$?"
+          exit 0
+      - name: Use the tags
+        run: |
+          set +e
+          cd "$RUNNER_TEMP"
+          blobs() { docker logs reg 2>&1 | grep -c '"GET /v2/app/blobs/'; }
+          ms() { echo $(( $(date +%s%N) / 1000000 )); }
+          b=$(blobs); s=$(ms)
+          got=$(docker run --rm "$R/app:latest" cat /v 2> pull.txt); e=$(ms)
+          cat pull.txt
+          echo "RESULT|run latest|want=$V|got=$got|blobs=$(( $(blobs) - b ))|ms=$(( e - s ))"
+          printf 'services:\n  a:\n    image: %s/app:edge\n    command: cat /v\n' "$R" > compose.yml
+          got=$(docker compose -f compose.yml up --no-log-prefix 2>/dev/null | grep -oE '^v[0-9]+' | head -1)
+          echo "RESULT|compose edge|want=$V|got=$got"
+          printf 'FROM %s/app:base\nRUN cp /v /built\n' "$R" | docker build -q -t built:1 - >/dev/null
+          echo "RESULT|build FROM base|want=$V|got=$(docker run --rm built:1 cat /built)"
+          docker run --rm "$R/app:1" cat /v >/dev/null 2>&1
+          docker stop reg >/dev/null
+          echo "RESULT|run 1, registry down|got=$(docker run --rm "$R/app:1" cat /v 2>&1 | tail -1)"
+          echo "RESULT|images at the end|$(docker image ls -q --no-trunc | sort -u | wc -l | tr -d ' ')"
+          docker image ls --digests
+          exit 0
+
+  broken:
+    if: inputs.job == 'broken'
+    runs-on: tenki-staging-standard-small-2c-4g
+    timeout-minutes: 10
+    steps:
+      - name: Use Docker
+        run: |
+          set +e
+          echo "RESULT|disk|$(findmnt -n -T /var/lib/docker -o SOURCE,FSTYPE | tr -s ' ' ',')"
+          docker pull -q node:20
+          echo "RESULT|docker works|$(docker run --rm node:20 node -p '"ok"')"
+          exit 0
+      - name: Damage the tag record
+        if: inputs.corrupt
+        run: |
+          echo '{' | sudo tee /var/lib/docker/image/overlay2/repositories.json
+          echo "RESULT|damaged|yes"
