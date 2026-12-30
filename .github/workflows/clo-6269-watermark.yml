@@ -1,0 +1,137 @@
+# tenki.app#7827 (CLO-6269): the space share above which a Docker cache disk is cleaned is a policy setting.
+# Each job id is its own cache disk. Phases: list (gets the jobs on the Docker cache list), fill (bring the disk to
+# about 70%), check (use the job's own image and build as the normal user).
+name: clo-6269 docker cache watermark
+
+run-name: clo-6269 ${{ inputs.phase }} / ${{ inputs.only }} ${{ inputs.old && format('/ old {0}', inputs.old) || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        type: choice
+        options: [list, fill, check]
+        required: true
+      only:
+        description: Jobs to run
+        default: old-images build-cache own-image
+      old:
+        description: Numbers of the old images that old-images builds in this run
+        default: ""
+
+permissions: {}
+
+env:
+  PHASE: ${{ inputs.phase }}
+  OLD: ${{ inputs.old }}
+
+jobs:
+  # Old images hold about 70%: old:2 and old:4 are 8% each, the others 13.5% each, so 60% takes two small ones.
+  old-images:
+    if: contains(inputs.only, 'old-images')
+    runs-on: tenki-staging-standard-small-2c-4g
+    timeout-minutes: 40
+    steps:
+      - &start
+        name: State at the start
+        run: |
+          cat > "$RUNNER_TEMP/lib.sh" <<'LIB'
+          state() {
+            local iused itotal used size cache
+            read -r iused itotal used size < <(df -B1 --output=iused,itotal,used,size /var/lib/docker | tail -n 1)
+            cache=$(docker system df --format '{{.Type}}={{.Size}}/{{.TotalCount}}' | sed -n 's/^Build Cache=//p')
+            echo "CLO6269|$GITHUB_JOB|$PHASE|$1|at=$(date -u +%T)|src=$(findmnt -n -T /var/lib/docker -o SOURCE)|space_pct=$(awk "BEGIN{printf \"%.1f\", $used*100/$size}")|used=$used|size=$size|inode_pct=$((iused * 100 / itotal))|build_cache=$cache"
+            sudo cat /var/lib/docker/image-last-used.json > "$RUNNER_TEMP/used.json" 2>/dev/null || echo '{}' > "$RUNNER_TEMP/used.json"
+            docker image ls --no-trunc --format '{{.ID}} {{.Repository}}:{{.Tag}} {{.Size}}' | sort -k2 | while read -r id tag bytes; do
+              echo "CLO6269|$GITHUB_JOB|$PHASE|$1|image|$tag|$bytes|last_used=$(jq -r --arg id "$id" '.[$id] // "none"' "$RUNNER_TEMP/used.json")|${id:7:12}"
+            done
+          }
+          # blob <per mille of the disk> <id>: a Dockerfile whose one layer takes that share of the disk
+          blob() {
+            printf 'FROM debian:bookworm-slim\nRUN fallocate -l %d /blob && echo %s > /id\n' \
+              "$(($(df -B1 --output=size /var/lib/docker | tail -n 1) * $1 / 1000))" "$2"
+          }
+          LIB
+          . "$RUNNER_TEMP/lib.sh"
+          state start
+          echo "CLO6269|$GITHUB_JOB|$PHASE|user=$(id -un)|docker=$(docker info --format '{{.ServerVersion}} {{.Driver}}')|buildx_dir=$(stat -c '%U:%G %a' ~/.docker/buildx 2>&1 | tail -c 70)|lock=$(stat -c '%U:%G %a' ~/.docker/buildx/.lock 2>&1 | tail -c 70)"
+      - &list
+        name: Pull enough to join the Docker cache list
+        if: inputs.phase == 'list'
+        run: docker pull -q node:20
+      - name: Build old images
+        if: inputs.phase == 'fill'
+        run: |
+          . "$RUNNER_TEMP/lib.sh"
+          for i in $OLD; do
+            case $i in 2|4) share=80 ;; *) share=135 ;; esac
+            blob "$share" "old-$i" | docker build -q -t "old:$i" -
+          done
+          # The build cache shares the images' layers and would keep their space in use after an image is removed.
+          docker builder prune -af | tail -n 1
+      - name: Use keep:1 only, so the others are older
+        if: inputs.phase == 'check'
+        run: |
+          docker image inspect keep:1 >/dev/null 2>&1 || { echo "CLO6269|$GITHUB_JOB|keep:1 is not there, building it"; printf 'FROM debian:bookworm-slim\nRUN echo keep > /keep\n' | docker build -q -t keep:1 -; }
+          docker run --rm keep:1 cat /keep
+      - &build
+        name: Build as the normal user
+        if: inputs.phase == 'check'
+        run: |
+          if printf 'FROM debian:bookworm-slim\nRUN echo %s > /x\n' "$GITHUB_RUN_ID" | docker build --progress=plain -t small:1 - > "$RUNNER_TEMP/build.log" 2>&1; then
+            echo "CLO6269|$GITHUB_JOB|docker build as $(id -un): ok"
+          else
+            echo "CLO6269|$GITHUB_JOB|docker build as $(id -un): failed"
+            tail -n 15 "$RUNNER_TEMP/build.log" | cut -c1-300 | sed "s/^/CLO6269|$GITHUB_JOB|build log|/"
+            exit 1
+          fi
+      - &end
+        name: State at the end
+        if: always()
+        run: |
+          . "$RUNNER_TEMP/lib.sh"
+          state end
+
+  # The job's own image takes about 40% and the build cache about 30%.
+  build-cache:
+    if: contains(inputs.only, 'build-cache')
+    runs-on: tenki-staging-standard-small-2c-4g
+    timeout-minutes: 40
+    steps:
+      - *start
+      - *list
+      - name: Build the own image once, then fill up with build cache
+        if: inputs.phase == 'fill'
+        run: |
+          . "$RUNNER_TEMP/lib.sh"
+          docker image inspect own:1 >/dev/null 2>&1 || blob 400 own | docker build -q -t own:1 -
+          docker builder prune -af | tail -n 1
+          for i in 1 2 3; do
+            blob 100 "cache-$GITHUB_RUN_ID-$i" | docker buildx build --progress=quiet --output type=cacheonly -
+          done
+      - &own
+        name: The job's own image must be there
+        if: inputs.phase != 'list'
+        run: |
+          docker image inspect own:1 --format "CLO6269|$GITHUB_JOB|own={{.Id}}|{{.Size}}"
+          docker run --rm own:1 cat /id
+      - *build
+      - *end
+
+  # The job's own image takes about 70%.
+  own-image:
+    if: contains(inputs.only, 'own-image')
+    runs-on: tenki-staging-standard-small-2c-4g
+    timeout-minutes: 40
+    steps:
+      - *start
+      - *list
+      - name: Build an image of 70% of the disk
+        if: inputs.phase == 'fill'
+        run: |
+          . "$RUNNER_TEMP/lib.sh"
+          docker image inspect own:1 >/dev/null 2>&1 || blob 700 own | docker build -q -t own:1 -
+          docker builder prune -af | tail -n 1
+      - *own
+      - *build
+      - *end
