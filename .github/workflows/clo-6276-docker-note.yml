@@ -1,0 +1,18 @@
+# CLO-6276: a Docker cache key with no version yet. The first run only lists the job; later runs are offered the cache.
+# node:20 is over the 500 MiB a job must add before the Docker cache is offered to it.
+name: clo-6276 docker note
+
+on:
+  workflow_dispatch:
+
+jobs:
+  note:
+    runs-on: tenki-staging-standard-small-2c-4g
+    timeout-minutes: 10
+    steps:
+      - name: Inspect the Docker root and pull
+        run: |
+          echo "CLO6276|role=docker-note|runner=$RUNNER_NAME|start=$(date -u +%FT%T.%3NZ)"
+          findmnt -T /var/lib/docker -o TARGET,SOURCE,FSTYPE
+          docker pull -q node:20
+          echo "CLO6276|role=docker-note|runner=$RUNNER_NAME|end=$(date -u +%FT%T.%3NZ)"
